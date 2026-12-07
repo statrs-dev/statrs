@@ -217,7 +217,7 @@ impl ContinuousCDF<f64, f64> for Gamma {
         // midpoint would only shed one binary digit of that range per step (#485).
         let midpoint = |lo: f64, hi: f64| {
             if lo > 0.0 {
-                (lo * hi).sqrt()
+                lo.sqrt() * hi.sqrt() // no overflow/underflow of lo * hi
             } else {
                 (lo + hi) / 2.0
             }
@@ -858,6 +858,15 @@ mod tests {
         // Gamma(1, 1) is Exp(1), so the reference is -ln(1 - p) (mpmath, dps=60).
         let q = create_ok(1.0, 1.0).inverse_cdf(1e-30);
         prec::assert_relative_eq!(q, 1.0e-30, epsilon = 0.0, max_relative = 1e-12);
+    }
+
+    #[test]
+    fn test_inverse_cdf_huge_scale_midpoint_does_not_overflow() {
+        // The geometric midpoint must not form lo * hi: with rate 2^-800 the bracket reaches
+        // [2^400, 2^800], whose product overflows. Exp(rate) median is ln(2) / rate.
+        let rate = 2.0_f64.powi(-800);
+        let q = create_ok(1.0, rate).inverse_cdf(0.5);
+        prec::assert_relative_eq!(q, core::f64::consts::LN_2 / rate, epsilon = 0.0, max_relative = 1e-12);
     }
 
     #[test]
