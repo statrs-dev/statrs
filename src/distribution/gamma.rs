@@ -211,8 +211,19 @@ impl ContinuousCDF<f64, f64> for Gamma {
         // quantile of a shape < 1 distribution, which lies extremely close to 0, makes
         // the first Newton step overshoot below the support (where `pdf == 0`); the
         // iteration then diverges to NaN (#361, #373).
-        const MAX_ITERATIONS: usize = 100;
-        let mut x = (high + low) / 2.0;
+        const MAX_ITERATIONS: usize = 200;
+        // Bisect at the geometric midpoint while the bracket is positive: the bracket can
+        // span dozens of decades when the quantile is close to 0, and the arithmetic
+        // midpoint would only shed one binary digit of that range per step (#485).
+        let midpoint = |lo: f64, hi: f64| {
+            if lo > 0.0 {
+                lo.sqrt() * hi.sqrt() // no overflow/underflow of lo * hi
+            } else {
+                (lo + hi) / 2.0
+            }
+        };
+        let mut x = midpoint(low, high);
+        let mut prev_width = high - low;
         for _ in 0..MAX_ITERATIONS {
             let value = self.cdf(x);
             if value >= p {
@@ -221,10 +232,20 @@ impl ContinuousCDF<f64, f64> for Gamma {
                 low = x;
             }
             let mut next = x - (value - p) / self.pdf(x);
-            if !next.is_finite() || next <= low || next >= high {
-                next = (high + low) / 2.0;
+            // Fall back to bisection when the Newton step leaves the bracket or the bracket
+            // is not shrinking fast enough (deep in a tail, Newton on the raw cdf can creep
+            // by tiny steps); this guarantees convergence within the iteration budget.
+            let width = high - low;
+            if !next.is_finite() || next <= low || next >= high || width > 0.5 * prev_width {
+                next = midpoint(low, high);
             }
-            if prec::convergence(&mut x, next) {
+            prev_width = width;
+            // Purely relative stopping test: `prec::convergence` also accepts an absolute
+            // difference below `DEFAULT_EPS` (1e-9), which stops the iteration near 2^-30
+            // for quantiles much closer to 0 (#485).
+            let converged = prec::relative_eq!(x, next, epsilon = 0.0);
+            x = next;
+            if converged {
                 break;
             }
         }
@@ -815,8 +836,7 @@ mod tests {
     #[test]
     fn test_inverse_cdf_round_trip_and_monotone() {
         // cdf(inverse_cdf(p)) == p and inverse_cdf strictly increasing in p, across shapes
-        // spanning the previously-broken region. (Sub-1e-9 quantiles are limited by the
-        // shared convergence tolerance and are only checked for finiteness above.)
+        // spanning the previously-broken region.
         for shape in [0.3, 0.5, 0.8, 1.0, 2.5, 10.0] {
             for rate in [0.5, 1.0, 2.0] {
                 let g = create_ok(shape, rate);
@@ -829,6 +849,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_inverse_cdf_tiny_quantile() {
+        // Regression for #485: the Newton loop used to stop near 2^-30 because the
+        // convergence test also accepted an absolute difference below 1e-9.
+        // Gamma(1, 1) is Exp(1), so the reference is -ln(1 - p) (mpmath, dps=60).
+        let q = create_ok(1.0, 1.0).inverse_cdf(1e-30);
+        prec::assert_relative_eq!(q, 1.0e-30, epsilon = 0.0, max_relative = 1e-12);
+    }
+
+    #[test]
+    fn test_inverse_cdf_huge_scale_midpoint_does_not_overflow() {
+        // The geometric midpoint must not form lo * hi: with rate 2^-800 the bracket reaches
+        // [2^400, 2^800], whose product overflows. Exp(rate) median is ln(2) / rate.
+        let rate = 2.0_f64.powi(-800);
+        let q = create_ok(1.0, rate).inverse_cdf(0.5);
+        prec::assert_relative_eq!(q, core::f64::consts::LN_2 / rate, epsilon = 0.0, max_relative = 1e-12);
     }
 
     #[test]
