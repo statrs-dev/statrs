@@ -379,4 +379,11 @@ mod tests {
         density_util::check_continuous_distribution(&create_ok(2.0), 0.0, 10.0);
         density_util::check_continuous_distribution(&create_ok(5.0), 0.0, 50.0);
     }
+
+    #[test]
+    fn test_inverse_cdf_tiny_quantile() {
+        // Regression for #485; reference 2 * erfinv(p)^2 (mpmath, dps=60).
+        let q = create_ok(1.0).inverse_cdf(1e-15);
+        crate::prec::assert_relative_eq!(q, 1.5707963267948966e-30, epsilon = 0.0, max_relative = 1e-12);
+    }
 }
