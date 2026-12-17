@@ -345,12 +345,15 @@ impl Continuous<f64, f64> for InverseGamma {
         } else if self.shape == 1.0 {
             self.rate / (x * x) * (-self.rate / x).exp()
         } else {
-            self.rate.powf(self.shape) * x.powf(-self.shape - 1.0) * (-self.rate / x).exp()
-                / gamma::gamma(self.shape)
+            // Evaluate in the log domain: the direct form overflows in
+            // `rate^shape` and `gamma(shape)` (both `inf`, giving `NaN`)
+            // for ordinary parameters such as shape = rate = 200, even
+            // though the density itself is about 5.64 at x = 1.
+            self.ln_pdf(x).exp()
         }
     }
 
-    /// Calculates the probability density function for the
+    /// Calculates the log probability density function for the
     /// inverse gamma distribution at `x`
     ///
     /// # Formula
@@ -361,7 +364,18 @@ impl Continuous<f64, f64> for InverseGamma {
     ///
     /// where `α` is the shape, `β` is the rate, and `Γ` is the gamma function
     fn ln_pdf(&self, x: f64) -> f64 {
-        self.pdf(x).ln()
+        if x <= 0.0 || x.is_infinite() {
+            f64::NEG_INFINITY
+        } else if self.shape == 1.0 {
+            // ln_gamma(1) = 0 exactly; spelling it out avoids the
+            // rounding error of the general form at shape = 1.
+            self.rate.ln() - 2.0 * x.ln() - self.rate / x
+        } else {
+            self.shape * self.rate.ln()
+                - gamma::ln_gamma(self.shape)
+                - (self.shape + 1.0) * x.ln()
+                - self.rate / x
+        }
     }
 }
 
@@ -489,6 +503,44 @@ mod tests {
         test_absolute(0.1, 1.0, 0.0297426109178248997426f64.ln(), 1e-15, ln_pdf(2.0));
         test_exact(1.0, 0.1, 0.04157808822362745501024f64.ln(), ln_pdf(1.5));
         test_exact(1.0, 1.0, 0.3018043114632487660842f64.ln(), ln_pdf(1.2));
+    }
+
+    #[test]
+    fn test_pdf_ln_pdf_large_shape() {
+        // Regression test: the direct form overflowed in `rate^shape` and
+        // `gamma(shape)`, returning NaN for ordinary parameters such as
+        // shape = rate = 200. References from mpmath (dps=50).
+        let cases: &[(f64, f64, f64, f64, f64)] = &[
+            // (shape, rate, x, pdf, ln_pdf)
+            (200.0, 200.0, 1.0, 5.639545537184164, 1.7298034837498987),
+            (1000.0, 1000.0, 1.0, 12.614611348721499, 2.5348557729558402),
+            (200.0, 200.0, 2.0, 4.716970602792617e-17, -37.59277980879911),
+        ];
+        for &(shape, rate, x, expected_pdf, expected_ln_pdf) in cases {
+            let dist = create_ok(shape, rate);
+            prec::assert_relative_eq!(
+                dist.pdf(x),
+                expected_pdf,
+                epsilon = 1e-12,
+                max_relative = 1e-12
+            );
+            prec::assert_relative_eq!(
+                dist.ln_pdf(x),
+                expected_ln_pdf,
+                epsilon = 1e-12,
+                max_relative = 1e-12
+            );
+        }
+        // ln_pdf stays finite where pdf itself underflows to zero
+        // (true pdf is about 9.3e-374, below the smallest subnormal).
+        let dist = create_ok(200.0, 1.0);
+        assert_eq!(dist.pdf(1.0), 0.0);
+        prec::assert_relative_eq!(
+            dist.ln_pdf(1.0),
+            -858.9336698258574,
+            epsilon = 1e-12,
+            max_relative = 1e-12
+        );
     }
 
     #[test]
