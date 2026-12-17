@@ -279,6 +279,7 @@ impl ContinuousCDF<f64, f64> for Empirical {
 mod tests {
     use super::*;
     use crate::prec;
+    use alloc::{string::ToString, vec, vec::Vec};
 
     #[test]
     fn test_add_nan() {
