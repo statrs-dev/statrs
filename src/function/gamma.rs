@@ -83,6 +83,15 @@ pub fn ln_gamma(x: f64) -> f64 {
 /// is derived from "An Analysis of the Lanczos Gamma Approximation",
 /// Glendon Ralph Pugh, 2004 p. 116
 pub fn gamma(x: f64) -> f64 {
+    // For large |x| evaluate in the log domain and exponentiate once
+    // at the end. The direct Lanczos product overflows in the
+    // intermediate `((x - 0.5 + GAMMA_R) / e)^(x - 0.5)` factor long
+    // before the result itself does (e.g. gamma(169.75) returned inf
+    // although the true value is about 1.18e304), and underflows to
+    // zero for large negative non-integer x. The sign is tracked
+    // separately because gamma is negative on part of the reflection
+    // branch. Inside |x| <= 150 the direct product cannot overflow
+    // and keeps its previous rounding exactly.
     if x < 0.5 {
         let s = GAMMA_DK
             .iter()
@@ -90,11 +99,22 @@ pub fn gamma(x: f64) -> f64 {
             .skip(1)
             .fold(GAMMA_DK[0], |s, t| s + t.1 / (t.0 as f64 - x));
 
-        f64_consts::PI
-            / ((f64_consts::PI * x).sin()
-                * s
-                * consts::TWO_SQRT_E_OVER_PI
-                * ((0.5 - x + GAMMA_R) / f64_consts::E).powf(0.5 - x))
+        if x < -150.0 {
+            let sin_pi_x = (f64_consts::PI * x).sin();
+            let sign = sin_pi_x.signum() * s.signum();
+            let log_magnitude = consts::LN_PI
+                - sin_pi_x.abs().ln()
+                - s.abs().ln()
+                - consts::LN_2_SQRT_E_OVER_PI
+                - (0.5 - x) * ((0.5 - x + GAMMA_R) / f64_consts::E).ln();
+            sign * log_magnitude.exp()
+        } else {
+            f64_consts::PI
+                / ((f64_consts::PI * x).sin()
+                    * s
+                    * consts::TWO_SQRT_E_OVER_PI
+                    * ((0.5 - x + GAMMA_R) / f64_consts::E).powf(0.5 - x))
+        }
     } else {
         let s = GAMMA_DK
             .iter()
@@ -102,7 +122,14 @@ pub fn gamma(x: f64) -> f64 {
             .skip(1)
             .fold(GAMMA_DK[0], |s, t| s + t.1 / (x + t.0 as f64 - 1.0));
 
-        s * consts::TWO_SQRT_E_OVER_PI * ((x - 0.5 + GAMMA_R) / f64_consts::E).powf(x - 0.5)
+        if x > 150.0 {
+            let log_magnitude = s.ln()
+                + consts::LN_2_SQRT_E_OVER_PI
+                + (x - 0.5) * ((x - 0.5 + GAMMA_R) / f64_consts::E).ln();
+            log_magnitude.exp()
+        } else {
+            s * consts::TWO_SQRT_E_OVER_PI * ((x - 0.5 + GAMMA_R) / f64_consts::E).powf(x - 0.5)
+        }
     }
 }
 
@@ -561,6 +588,34 @@ mod tests {
             gamma(150.0 + 1.0e-12),
             3.8089226376496421386707466577615064443807882167327097140e+260,
             epsilon = 1e248
+        );
+        // Regression test for #489: the intermediate Lanczos power
+        // overflowed although the result is representable.
+        prec::assert_relative_eq!(
+            gamma(169.75),
+            1.1833701183095099205738763240498885296777069985212e304,
+            max_relative = 1e-12
+        );
+        prec::assert_relative_eq!(
+            gamma(171.6),
+            1.585896909667302865236009045237959685536521350202e308,
+            max_relative = 1e-12
+        );
+        assert!(gamma(172.0).is_infinite());
+        // Large negative non-integers underflowed to zero before.
+        // Explicit non-zero/sign checks so a return of the old
+        // underflow cannot pass through a relative comparison.
+        assert!(gamma(-169.75) > 0.0);
+        assert!(gamma(-170.5) < 0.0);
+        prec::assert_relative_eq!(
+            gamma(-169.75),
+            2.2117421219062443158741255583015675585972775061096e-306,
+            max_relative = 1e-12
+        );
+        prec::assert_relative_eq!(
+            gamma(-170.5),
+            -3.3127395215386073148101540650929561559801502080148e-308,
+            max_relative = 1e-12
         );
     }
 
