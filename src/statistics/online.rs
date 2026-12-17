@@ -16,9 +16,10 @@ use num_traits::Float as _;
 /// - `3`: `2` + skewness
 /// - values above: not presently implemented
 ///
-/// Moments are accumulated for `x - offset`, where `offset` is the first value
-/// pushed. Central moments are invariant under that shift, and it is what makes
-/// the accumulator usable on data with a large offset.
+/// Moments are accumulated for `x - offset`, where `offset` is initially the
+/// first value pushed. Central moments are invariant under that shift, making
+/// the accumulator usable on data with a large offset. If that shift would
+/// overflow for finite inputs, the mean is rebased to zero offset.
 pub struct OnlineMoments<const ORDER: usize> {
     pub count: u64,
     // `m` holds the moments of `x - offset`. Welford's update can become
@@ -207,10 +208,20 @@ impl<const ORDER: usize> OnlineMoments<ORDER> {
         // `other`'s mean in `self`'s frame. Grouping the two differences
         // separately keeps this accurate when the offsets are close, which is
         // the common case (both are data values).
-        let delta = (other.offset - self.offset) + (other.m[0] - self.m[0]);
+        let mut delta = (other.offset - self.offset) + (other.m[0] - self.m[0]);
 
         let mut m = [0.0; ORDER];
+        let mut offset = self.offset;
         m[0] = self.m[0] + delta * nb / n;
+        if !m[0].is_finite() {
+            // The difference or the product with the count may overflow
+            // even when both means are finite. Weight the means separately.
+            let a = self.offset + self.m[0];
+            let b = other.offset + other.m[0];
+            offset = 0.0;
+            m[0] = (na / n) * a + (nb / n) * b;
+            delta = b - a;
+        }
         if let (Some(&m2a), Some(&m2b)) = (self.m.get(1), other.m.get(1)) {
             if let (Some(&m3a), Some(&m3b)) = (self.m.get(2), other.m.get(2)) {
                 m[2] = m3a
@@ -223,7 +234,7 @@ impl<const ORDER: usize> OnlineMoments<ORDER> {
 
         Self {
             count: self.count + other.count,
-            offset: self.offset,
+            offset,
             m,
         }
     }
@@ -257,16 +268,24 @@ impl<const ORDER: usize> crate::statistics::Accumulate for OnlineMoments<ORDER> 
         }
         self.count += 1;
         let n = self.count as f64;
-        // work relative to the first observation; see the type-level docs
-        let x = x - self.offset;
+        let mut shifted = x - self.offset;
 
         // Welford / Pebay (2008) central moment update. Update order: M3
         // before M2 before mean; each step uses the previous observation's
         // lower-order accumulators.
-        let delta = x - self.m[0];
-        let delta_n = delta / n;
+        let mut delta = shifted - self.m[0];
+        let delta_n = if delta.is_infinite() && x.is_finite() {
+            // Work in the original coordinates and divide before subtracting.
+            self.m[0] += self.offset;
+            self.offset = 0.0;
+            shifted = x;
+            delta = x - self.m[0];
+            x / n - self.m[0] / n
+        } else {
+            delta / n
+        };
         let new_mean = self.m[0] + delta_n;
-        let delta2 = x - new_mean;
+        let delta2 = shifted - new_mean;
 
         if let Some(&old_m2) = self.m.get(1) {
             if let Some(inc) = self.m.get(2).map(|_| {
@@ -286,6 +305,29 @@ impl<const ORDER: usize> crate::statistics::Accumulate for OnlineMoments<ORDER> 
 mod tests {
     use super::*;
     use crate::{prec, statistics::Accumulate};
+
+    #[test]
+    fn extreme_finite_mean() {
+        use crate::statistics::Statistics;
+
+        assert_eq!([-1e308, 1e308].mean(), 0.0);
+        prec::assert_relative_eq!([1e308, 1e308, -1e308].mean(), 1e308 / 3.0);
+        let pair = OnlineMoments::<3>::default().push(-f64::MAX).push(f64::MAX);
+        assert_eq!(pair.mean(), Some(0.0));
+        assert_eq!(pair.push(3.0).mean(), Some(1.0));
+    }
+
+    #[test]
+    fn extreme_finite_mean_merge() {
+        let a = OnlineMean::default().push(-1e308);
+        let b = OnlineMean::default().push(1e308).push(1e308);
+        prec::assert_relative_eq!(a.merge(b).mean().unwrap(), 1e308 / 3.0);
+
+        // The difference fits, but multiplying by the right count overflows.
+        let a = OnlineMean::default().push(0.0);
+        let b = OnlineMean::default().push(1e308).push(1e308);
+        prec::assert_relative_eq!(a.merge(b).mean().unwrap(), 1e308 * (2.0 / 3.0));
+    }
 
     #[test]
     fn single_element() {

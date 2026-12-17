@@ -119,7 +119,8 @@ impl<D: AsMut<[f64]> + AsRef<[f64]>> OrderStatistics<f64> for Data<D> {
         if !self.len().is_multiple_of(2) {
             self.select_inplace(k)
         } else {
-            (self.select_inplace(k.saturating_sub(1)) + self.select_inplace(k)) / 2.0
+            self.select_inplace(k.saturating_sub(1))
+                .midpoint(self.select_inplace(k))
         }
     }
 
@@ -140,7 +141,14 @@ impl<D: AsMut<[f64]> + AsRef<[f64]>> OrderStatistics<f64> for Data<D> {
 
         let a = self.select_inplace((hf as usize).saturating_sub(1));
         let b = self.select_inplace(hf as usize);
-        a + (h - hf as f64) * (b - a)
+        let weight = h - hf as f64;
+        let range = b - a;
+        if range.is_infinite() && a.is_finite() && b.is_finite() {
+            // Opposite finite extremes can have an unrepresentable distance.
+            (1.0 - weight) * a + weight * b
+        } else {
+            a + weight * range
+        }
     }
 
     fn percentile(&mut self, p: usize) -> f64 {
@@ -390,6 +398,18 @@ mod tests {
         assert_eq!(data.order_statistic(8), 6.0);
         assert_eq!(data.order_statistic(9), 10.0);
         assert!(data.order_statistic(10).is_nan());
+    }
+
+    #[test]
+    fn extreme_finite_quantiles() {
+        let mut equal = Data::new([f64::MAX, f64::MAX]);
+        assert_eq!(OrderStatistics::median(&mut equal), f64::MAX);
+        assert_eq!(equal.quantile(0.5), f64::MAX);
+
+        let mut data = Data::new([-1e308, 1e308]);
+        assert_eq!(data.quantile(0.5), 0.0);
+        assert_eq!(data.median(), 0.0);
+        prec::assert_relative_eq!(data.quantile(0.4), -1e308 * (7.0 / 15.0));
     }
 
     #[test]
