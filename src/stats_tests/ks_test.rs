@@ -556,16 +556,19 @@ mod tests {
         prec::assert_abs_diff_eq!(statistic, 0.35308934158478106, epsilon = 1e-9);
         prec::assert_abs_diff_eq!(pvalue, 0.03537981517302282, epsilon = 1e-9);
 
-        let (statistic, pvalue) = ks_onesample(
-            data.clone(),
-            &Exp::new(1.0 / mean).unwrap(),
-            KSOneSampleAlternativeMethod::TwoSidedExact,
-            NaNPolicy::Error,
-        )
-        .unwrap();
-        // scipy.stats.ks_1samp(x=data, cdf=exp_cdf, alternative="two-sided", method="exact")
-        prec::assert_abs_diff_eq!(statistic, 0.35308934158478106, epsilon = 1e-9);
-        prec::assert_abs_diff_eq!(pvalue, 0.03537978433644373, epsilon = 1e-9);
+        #[cfg(feature = "nalgebra")]
+        {
+            let (statistic, pvalue) = ks_onesample(
+                data,
+                &Exp::new(1.0 / mean).unwrap(),
+                KSOneSampleAlternativeMethod::TwoSidedExact,
+                NaNPolicy::Error,
+            )
+            .unwrap();
+            // scipy.stats.ks_1samp(x=data, cdf=exp_cdf, alternative="two-sided", method="exact")
+            prec::assert_abs_diff_eq!(statistic, 0.35308934158478106, epsilon = 1e-9);
+            prec::assert_abs_diff_eq!(pvalue, 0.03537978433644373, epsilon = 1e-9);
+        }
     }
     #[test]
     fn test_ks_onesample_against_r() {
@@ -605,17 +608,20 @@ mod tests {
         // prec::assert_abs_diff_eq!(statistic, 0.066807, epsilon = 1e-6);
         // prec::assert_abs_diff_eq!(pvalue, 0.1301, epsilon = 1e-3);
 
-        // ensure that the ks test can handle non trivial small sizes
-        let data_small_enough: Vec<f64> = (0..140).map(|i| i as f64 * 0.01).collect();
-        let (statistic, pvalue) = ks_onesample(
-            data_small_enough,
-            &Uniform::default(),
-            KSOneSampleAlternativeMethod::TwoSidedExact,
-            NaNPolicy::Error,
-        )
-        .unwrap();
-        prec::assert_abs_diff_eq!(statistic, 0.28571, epsilon = 1e-5);
-        prec::assert_abs_diff_eq!(pvalue, 1.311e-10, epsilon = 1e-12);
+        #[cfg(feature = "nalgebra")]
+        {
+            // ensure that the ks test can handle non trivial small sizes
+            let data_small_enough: Vec<f64> = (0..140).map(|i| i as f64 * 0.01).collect();
+            let (statistic, pvalue) = ks_onesample(
+                data_small_enough,
+                &Uniform::default(),
+                KSOneSampleAlternativeMethod::TwoSidedExact,
+                NaNPolicy::Error,
+            )
+            .unwrap();
+            prec::assert_abs_diff_eq!(statistic, 0.28571, epsilon = 1e-5);
+            prec::assert_abs_diff_eq!(pvalue, 1.311e-10, epsilon = 1e-12);
+        }
 
         let (statistic, pvalue) = ks_onesample(
             data.clone(),
@@ -628,6 +634,7 @@ mod tests {
         prec::assert_abs_diff_eq!(statistic, 0.50166, epsilon = 1e-5);
         prec::assert_abs_diff_eq!(pvalue, 0.0, epsilon = 1e-9);
     }
+    #[cfg(feature = "nalgebra")]
     #[test]
     fn test_ks_onesample_marsaglia_tsang_wang_2003_exact() {
         // In their example, the value of h appears to be a typo and should really be 0.26
@@ -644,7 +651,7 @@ mod tests {
         let result = ks_onesample(
             data,
             &Normal::default(),
-            KSOneSampleAlternativeMethod::TwoSidedExact,
+            KSOneSampleAlternativeMethod::TwoSidedAsymptotic,
             NaNPolicy::Error,
         );
         assert_eq!(result, Err(KSTestError::SampleTooSmall));
@@ -653,11 +660,12 @@ mod tests {
         let result = ks_onesample(
             data,
             &Normal::default(),
-            KSOneSampleAlternativeMethod::TwoSidedExact,
+            KSOneSampleAlternativeMethod::TwoSidedAsymptotic,
             NaNPolicy::Emit,
         );
         assert_eq!(result, Err(KSTestError::SampleTooSmall));
     }
+    #[cfg(feature = "nalgebra")]
     #[test]
     fn test_ks_onesample_bad_data_exact_too_large() {
         let data: Vec<f64> = (-150..=150).map(|i| i as f64 * 0.01).collect();
@@ -669,6 +677,7 @@ mod tests {
         );
         assert_eq!(result, Err(KSTestError::ExactAndTooLarge));
     }
+    #[cfg(feature = "nalgebra")]
     #[test]
     fn test_ks_onesample_bad_data_exact_with_ties() {
         let mut data: Vec<f64> = (-10..=10).map(|i| i as f64 * 0.01).collect();
@@ -722,7 +731,7 @@ mod tests {
         let (statistic, pvalue) = ks_onesample(
             data,
             &Normal::default(),
-            KSOneSampleAlternativeMethod::TwoSidedExact,
+            KSOneSampleAlternativeMethod::TwoSidedAsymptotic,
             NaNPolicy::Propogate,
         )
         .unwrap();
@@ -736,7 +745,7 @@ mod tests {
         let result = ks_onesample(
             data,
             &Normal::default(),
-            KSOneSampleAlternativeMethod::TwoSidedExact,
+            KSOneSampleAlternativeMethod::TwoSidedAsymptotic,
             NaNPolicy::Error,
         );
         assert_eq!(result, Err(KSTestError::SampleContainsNaN));

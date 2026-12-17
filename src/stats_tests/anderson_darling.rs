@@ -60,6 +60,7 @@ pub fn anderson_darling<T: ContinuousCDF<f64, f64>>(
 mod tests {
     use super::*;
     use crate::distribution::{Gamma, Normal};
+    use alloc::vec;
 
     #[test]
     fn test_normality_good_fit() {
