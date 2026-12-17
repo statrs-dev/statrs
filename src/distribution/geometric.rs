@@ -391,7 +391,8 @@ impl Discrete<u64, f64> for Geometric {
         if x == 0 {
             0.0
         } else {
-            (1.0 - self.p).powi(x as i32 - 1) * self.p
+            // The first success at x follows x - 1 failures.
+            self.sf(x - 1) * self.p
         }
     }
 
@@ -411,7 +412,7 @@ impl Discrete<u64, f64> for Geometric {
         } else if self.p == 1.0 {
             f64::NEG_INFINITY
         } else {
-            ((x - 1) as f64 * (1.0 - self.p).ln()) + self.p.ln()
+            ((x - 1) as f64 * (-self.p).ln_1p()) + self.p.ln()
         }
     }
 }
@@ -515,6 +516,25 @@ mod tests {
         test_exact(1.0, 0.0, pmf(2));
         test_absolute(0.5, 0.5, 1e-10, pmf(1));
         test_absolute(0.5, 0.25, 1e-10, pmf(2));
+    }
+
+    #[test]
+    fn test_large_trial_counts() {
+        let fair = create_ok(0.5);
+        for x in [1 << 31, (1 << 31) + 1, (1 << 32) + 1, u64::MAX] {
+            assert_eq!(fair.pmf(x), 0.0);
+        }
+
+        // With p = 2^-60, 1 - p rounds to one. After 2^60 failures the
+        // remaining probability is 1/e to within floating-point precision.
+        let p = 2.0_f64.powi(-60);
+        let dist = create_ok(p);
+        let x = (1 << 60) + 1;
+        prec::assert_relative_eq!(dist.pmf(x), p / f64_consts::E, epsilon = 0.0);
+        prec::assert_relative_eq!(dist.ln_pmf(x), p.ln() - 1.0);
+
+        let rare = create_ok(1e-12);
+        prec::assert_relative_eq!(rare.pmf(1_000_000_000_000), 3.6787944117162626e-13, epsilon = 0.0);
     }
 
     #[test]
