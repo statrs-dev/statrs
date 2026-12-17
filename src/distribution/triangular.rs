@@ -1,3 +1,4 @@
+use crate::distribution::internal::{fraction, interpolate};
 use crate::distribution::{Continuous, ContinuousCDF};
 use crate::statistics::*;
 use core::f64::consts as f64_consts;
@@ -155,7 +156,19 @@ impl core::fmt::Display for Triangular {
 #[cfg_attr(docsrs, doc(cfg(feature = "rand")))]
 impl ::rand::distr::Distribution<f64> for Triangular {
     fn sample<R: ::rand::Rng + ?Sized>(&self, rng: &mut R) -> f64 {
-        sample_unchecked(rng, self.min, self.max, self.mode)
+        self.inverse_cdf(rand::RngExt::random(rng))
+    }
+}
+
+// Complement of the triangular tail from edge to x.
+fn tail_complement(edge: f64, opposite: f64, mode: f64, x: f64) -> f64 {
+    let u = fraction(edge, opposite, x);
+    let tail = u * fraction(edge, mode, x);
+    if tail > 0.5 {
+        // Expand 1 - u*v as (1 - u) + u*(1 - v) to retain small probabilities.
+        fraction(opposite, edge, x) + u * fraction(mode, edge, x)
+    } else {
+        1.0 - tail
     }
 }
 
@@ -184,9 +197,9 @@ impl ContinuousCDF<f64, f64> for Triangular {
         if x <= a {
             0.0
         } else if x <= c {
-            (x - a) * (x - a) / ((b - a) * (c - a))
+            fraction(a, b, x) * fraction(a, c, x)
         } else if x < b {
-            1.0 - (b - x) * (b - x) / ((b - a) * (b - c))
+            tail_complement(b, a, c, x)
         } else {
             1.0
         }
@@ -215,9 +228,9 @@ impl ContinuousCDF<f64, f64> for Triangular {
         if x <= a {
             1.0
         } else if x <= c {
-            1.0 - ((x - a) * (x - a) / ((b - a) * (c - a)))
+            tail_complement(a, b, c, x)
         } else if x < b {
-            (b - x) * (b - x) / ((b - a) * (b - c))
+            fraction(b, a, x) * fraction(b, c, x)
         } else {
             0.0
         }
@@ -244,10 +257,25 @@ impl ContinuousCDF<f64, f64> for Triangular {
             panic!("x must be in [0, 1]");
         }
 
-        if p < (c - a) / (b - a) {
-            a + ((c - a) * (b - a) * p).sqrt()
+        if p == 0.0 {
+            return a;
+        }
+        if p == 1.0 {
+            return b;
+        }
+
+        let mass = fraction(a, b, c);
+        if p == mass {
+            return c;
+        }
+        let (edge, opposite, tail) = if p < mass { (a, b, p) } else { (b, a, 1.0 - p) };
+        let product = (opposite - edge) * (c - edge) * tail;
+        if product.is_normal() {
+            edge + product.sqrt().copysign(c - edge)
         } else {
-            b - ((b - a) * (b - c) * (1.0 - p)).sqrt()
+            // Invert the tail relative to its mass before restoring units.
+            let weight = (tail / fraction(edge, opposite, c)).sqrt();
+            interpolate(edge, c, weight)
         }
     }
 }
@@ -310,7 +338,7 @@ impl Distribution<f64> for Triangular {
     /// 1 / 2 + ln((max - min) / 2)
     /// ```
     fn entropy(&self) -> Option<f64> {
-        Some(0.5 + ((self.max - self.min) / 2.0).ln())
+        Some(0.5 + self.max.midpoint(-self.min).ln())
     }
 
     /// Returns the skewness of the triangular distribution
@@ -346,14 +374,7 @@ impl Median<f64> for Triangular {
     /// }
     /// ```
     fn median(&self) -> f64 {
-        let a = self.min;
-        let b = self.max;
-        let c = self.mode;
-        if c >= (a + b) / 2.0 {
-            a + ((b - a) * (c - a) / 2.0).sqrt()
-        } else {
-            b - ((b - a) * (b - c) / 2.0).sqrt()
-        }
+        self.inverse_cdf(0.5)
     }
 }
 
@@ -392,16 +413,20 @@ impl Continuous<f64, f64> for Triangular {
         let a = self.min;
         let b = self.max;
         let c = self.mode;
-        if a <= x && x <= c {
-            if c == a {
-                2.0 / (b - a)
-            } else {
-                2.0 * (x - a) / ((b - a) * (c - a))
-            }
+        let height = if x == c {
+            1.0
+        } else if a <= x && x < c {
+            fraction(a, c, x)
         } else if c < x && x <= b {
-            2.0 * (b - x) / ((b - a) * (b - c))
+            fraction(b, c, x)
         } else {
-            0.0
+            return 0.0;
+        };
+        let width = b - a;
+        if width.is_infinite() {
+            height / b.midpoint(-a)
+        } else {
+            (2.0 * height) / width
         }
     }
 
@@ -424,17 +449,6 @@ impl Continuous<f64, f64> for Triangular {
     /// ```
     fn ln_pdf(&self, x: f64) -> f64 {
         self.pdf(x).ln()
-    }
-}
-
-#[cfg(feature = "rand")]
-#[cfg_attr(docsrs, doc(cfg(feature = "rand")))]
-fn sample_unchecked<R: ::rand::Rng + ?Sized>(rng: &mut R, min: f64, max: f64, mode: f64) -> f64 {
-    let f: f64 = ::rand::RngExt::random(rng);
-    if f < (mode - min) / (max - min) {
-        min + (f * (max - min) * (mode - min)).sqrt()
-    } else {
-        max - ((1.0 - f) * (max - min) * (max - mode)).sqrt()
     }
 }
 
@@ -588,6 +602,61 @@ mod tests {
         test_exact(0.0, 1.0, 0.0, 2f64.ln(), ln_pdf(0.0));
         test_exact(-2.0, 5.0, -2.0, (2.0f64 / 7.0).ln(), ln_pdf(-2.0));
         test_exact(0.0, 1.0, 1.0, 2f64.ln(), ln_pdf(1.0));
+    }
+
+    #[test]
+    #[cfg(feature = "rand")]
+    fn test_wide_support_samples() {
+        use rand::{distr::Distribution as _, rngs::StdRng, SeedableRng};
+        let mut rng = StdRng::seed_from_u64(490);
+        let dist = create_ok(-1e308, 1e308, 5e307);
+        for _ in 0..32 {
+            assert!((-1e308..=1e308).contains(&dist.sample(&mut rng)));
+        }
+    }
+
+    #[test]
+    fn test_wide_support() {
+        for r in [1e154, 1e200, 1e308] {
+            let dist = create_ok(-r, r, 0.0);
+            assert_eq!(dist.cdf(0.0), 0.5);
+            assert_eq!(dist.sf(0.0), 0.5);
+            assert_eq!(dist.cdf(-r / 2.0), 0.125);
+            assert_eq!(dist.sf(r / 2.0), 0.125);
+            assert_eq!(dist.inverse_cdf(0.5), 0.0);
+            assert_eq!(dist.median(), 0.0);
+            crate::prec::assert_relative_eq!(dist.inverse_cdf(0.125), -r / 2.0);
+            crate::prec::assert_relative_eq!(dist.inverse_cdf(0.875), r / 2.0);
+            crate::prec::assert_relative_eq!(dist.pdf(0.0), 1.0 / r, epsilon = 0.0);
+            crate::prec::assert_relative_eq!(dist.ln_pdf(0.0), -r.ln());
+            crate::prec::assert_relative_eq!(dist.entropy().unwrap(), r.ln() + 0.5);
+        }
+
+        let dist = create_ok(-1e308, 1e308, 5e307);
+        assert_eq!(dist.inverse_cdf(0.75), 5e307);
+        for p in [0.1, 0.25, 0.6, 0.95] {
+            crate::prec::assert_relative_eq!(dist.cdf(dist.inverse_cdf(p)), p);
+        }
+    }
+
+    #[test]
+    fn test_wide_support_endpoint_modes() {
+        let r = 1e308_f64;
+        let near_edge = r.next_down();
+        let gap = (r - near_edge) / r;
+        let left = create_ok(-r, r, -r);
+        let right = create_ok(-r, r, r);
+        crate::prec::assert_relative_eq!(left.cdf(-near_edge), gap, epsilon = 0.0);
+        crate::prec::assert_relative_eq!(right.sf(near_edge), gap, epsilon = 0.0);
+        for mode in [-r, r] {
+            let dist = create_ok(-r, r, mode);
+            assert_eq!(dist.inverse_cdf(0.0), -r);
+            assert_eq!(dist.inverse_cdf(1.0), r);
+            crate::prec::assert_relative_eq!(dist.pdf(mode), 1.0 / r, epsilon = 0.0);
+            for p in [0.1, 0.5, 0.9] {
+                crate::prec::assert_relative_eq!(dist.cdf(dist.inverse_cdf(p)), p);
+            }
+        }
     }
 
     #[test]
