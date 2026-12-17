@@ -603,6 +603,10 @@ mod tests {
         );
         assert!(gamma(172.0).is_infinite());
         // Large negative non-integers underflowed to zero before.
+        // Explicit non-zero/sign checks so a return of the old
+        // underflow cannot pass through a relative comparison.
+        assert!(gamma(-169.75) > 0.0);
+        assert!(gamma(-170.5) < 0.0);
         prec::assert_relative_eq!(
             gamma(-169.75),
             2.2117421219062443158741255583015675585972775061096e-306,
