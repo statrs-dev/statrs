@@ -73,7 +73,8 @@ where
 
     fn harmonic_mean(self) -> f64 {
         let mut i = 0.0;
-        let mut sum = 0.0;
+        let mut sum: f64 = 0.0;
+        let mut scale = 1.0;
         for x in self {
             i += 1.0;
 
@@ -81,9 +82,24 @@ where
             if borrow < 0f64 {
                 return f64::NAN;
             }
-            sum += 1.0 / borrow;
+
+            let next = sum + scale / borrow;
+            if next.is_infinite() {
+                if scale == 1.0 && sum.is_finite() && borrow > 0.0 {
+                    // Rescale the old sum and the current term before storing either
+                    // an overflowing reciprocal or sum.
+                    scale = f64::MIN_POSITIVE;
+                    sum = sum * scale + scale / borrow;
+                    continue;
+                }
+                if scale != 1.0 && next.is_sign_negative() {
+                    // The unscaled sum had overflowed to +inf; keep +inf + 1/(-0)'s NaN.
+                    return f64::NAN;
+                }
+            }
+            sum = next;
         }
-        if i > 0.0 { i / sum } else { f64::NAN }
+        if i > 0.0 { (i / sum) * scale } else { f64::NAN }
     }
 
     fn variance(self) -> f64 {
@@ -196,6 +212,47 @@ mod tests {
         assert!(data.quadratic_mean().is_nan());
         assert!(data.variance().is_nan());
         assert!(data.population_variance().is_nan());
+    }
+
+    #[test]
+    fn test_harmonic_mean_with_subnormal_values() {
+        let half_min_normal = f64::MIN_POSITIVE / 2.0;
+        let min_subnormal = f64::from_bits(1);
+        // Finite reciprocals can overflow when added; even one reciprocal can overflow.
+        assert_eq!(
+            [half_min_normal, half_min_normal].harmonic_mean(),
+            half_min_normal
+        );
+        assert_eq!([min_subnormal].harmonic_mean(), min_subnormal);
+        assert_eq!(
+            [min_subnormal, 4.0 * min_subnormal].harmonic_mean(),
+            2.0 * min_subnormal
+        );
+        assert_eq!(
+            [min_subnormal, f64::INFINITY].harmonic_mean(),
+            2.0 * min_subnormal
+        );
+    }
+
+    #[test]
+    fn test_harmonic_mean_preserves_ordinary_and_special_values() {
+        for xs in [[1.0, 2.0, 3.0], [1e-200, 7.0, 1e200], [1e307, 7e307, 9e307]] {
+            let legacy = 3.0 / xs.iter().map(|&x| 1.0 / x).sum::<f64>();
+            assert_eq!(xs.harmonic_mean().to_bits(), legacy.to_bits());
+        }
+
+        let no_values: [f64; 0] = [];
+        let min_subnormal = f64::from_bits(1);
+        assert!(no_values.harmonic_mean().is_nan());
+        assert!([min_subnormal, f64::NAN].harmonic_mean().is_nan());
+        assert!([min_subnormal, -1.0].harmonic_mean().is_nan());
+        assert!([min_subnormal, f64::NEG_INFINITY].harmonic_mean().is_nan());
+        assert!([min_subnormal, -0.0].harmonic_mean().is_nan());
+        assert!([-0.0, 0.0].harmonic_mean().is_nan());
+        assert_eq!([min_subnormal, 0.0].harmonic_mean().to_bits(), 0);
+        assert_eq!([-0.0, 1.0].harmonic_mean().to_bits(), (-0.0_f64).to_bits());
+        assert_eq!([f64::INFINITY].harmonic_mean(), f64::INFINITY);
+        assert_eq!([2.0, f64::INFINITY].harmonic_mean(), 4.0);
     }
 
     // TODO: test github issue 137 (Math.NET)
