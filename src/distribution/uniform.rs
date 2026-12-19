@@ -1,7 +1,6 @@
+use crate::distribution::internal::{fraction, interpolate, ln_width};
 use crate::distribution::{Continuous, ContinuousCDF};
 use crate::statistics::*;
-#[cfg(not(feature = "std"))]
-use num_traits::Float as _;
 
 /// Implements the [Continuous
 /// Uniform](https://en.wikipedia.org/wiki/Uniform_distribution_(continuous))
@@ -152,6 +151,9 @@ impl core::fmt::Display for Uniform {
 #[cfg_attr(docsrs, doc(cfg(feature = "rand")))]
 impl ::rand::distr::Distribution<f64> for Uniform {
     fn sample<R: ::rand::Rng + ?Sized>(&self, rng: &mut R) -> f64 {
+        if (self.max - self.min).is_infinite() {
+            return self.inverse_cdf(rand::RngExt::random(rng));
+        }
         let d = rand::distr::Uniform::new_inclusive(self.min, self.max).unwrap();
         ::rand::RngExt::sample(rng, d)
     }
@@ -173,7 +175,7 @@ impl ContinuousCDF<f64, f64> for Uniform {
         } else if x >= self.max {
             1.0
         } else {
-            (x - self.min) / (self.max - self.min)
+            fraction(self.min, self.max, x)
         }
     }
 
@@ -191,7 +193,7 @@ impl ContinuousCDF<f64, f64> for Uniform {
         } else if x >= self.max {
             0.0
         } else {
-            (self.max - x) / (self.max - self.min)
+            fraction(self.max, self.min, x)
         }
     }
 
@@ -199,13 +201,8 @@ impl ContinuousCDF<f64, f64> for Uniform {
     fn inverse_cdf(&self, p: f64) -> f64 {
         if !(0.0..=1.0).contains(&p) {
             panic!("p must be in [0, 1], was {p}");
-        } else if p == 0.0 {
-            self.min
-        } else if p == 1.0 {
-            self.max
-        } else {
-            (self.max - self.min) * p + self.min
         }
+        interpolate(self.min, self.max, p)
     }
 }
 
@@ -252,7 +249,7 @@ impl Distribution<f64> for Uniform {
     /// ln(max - min)
     /// ```
     fn entropy(&self) -> Option<f64> {
-        Some((self.max - self.min).ln())
+        Some(ln_width(self.min, self.max))
     }
 
     /// Returns the skewness for the continuous uniform distribution
@@ -315,7 +312,12 @@ impl Continuous<f64, f64> for Uniform {
         if x < self.min || x > self.max {
             0.0
         } else {
-            1.0 / (self.max - self.min)
+            let width = self.max - self.min;
+            if width.is_infinite() {
+                0.5 / self.max.midpoint(-self.min)
+            } else {
+                1.0 / width
+            }
         }
     }
 
@@ -336,7 +338,7 @@ impl Continuous<f64, f64> for Uniform {
         if x < self.min || x > self.max {
             f64::NEG_INFINITY
         } else {
-            -(self.max - self.min).ln()
+            -ln_width(self.min, self.max)
         }
     }
 }
@@ -460,6 +462,31 @@ mod tests {
         test_exact(-5.0, 100.0, -4.653960350157523371101, ln_pdf(-5.0));
         test_exact(-5.0, 100.0, -4.653960350157523371101, ln_pdf(0.0));
         test_exact(-5.0, 100.0, f64::NEG_INFINITY, ln_pdf(101.0));
+    }
+
+    #[test]
+    #[cfg(feature = "rand")]
+    fn test_wide_support_samples() {
+        use rand::{distr::Distribution as _, rngs::StdRng, SeedableRng};
+        let mut rng = StdRng::seed_from_u64(490);
+        let dist = create_ok(-1e308, 1e308);
+        for _ in 0..32 {
+            assert!((-1e308..=1e308).contains(&dist.sample(&mut rng)));
+        }
+    }
+
+    #[test]
+    fn test_wide_support() {
+        let dist = create_ok(-1e308, 1e308);
+        assert_eq!(dist.cdf(0.0), 0.5);
+        assert_eq!(dist.sf(0.0), 0.5);
+        assert_eq!(dist.inverse_cdf(0.5), 0.0);
+        prec::assert_relative_eq!(dist.cdf(9e307), 0.95);
+        prec::assert_relative_eq!(dist.sf(-9e307), 0.95);
+        prec::assert_relative_eq!(dist.inverse_cdf(0.75), 5e307);
+        prec::assert_relative_eq!(dist.pdf(0.0), 5e-309, epsilon = 0.0);
+        prec::assert_relative_eq!(dist.ln_pdf(0.0), 5e-309_f64.ln());
+        prec::assert_relative_eq!(dist.entropy().unwrap(), -dist.ln_pdf(0.0));
     }
 
     #[test]

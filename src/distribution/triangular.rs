@@ -1,3 +1,4 @@
+use crate::distribution::internal::{fraction, interpolate, ln_width};
 use crate::distribution::{Continuous, ContinuousCDF};
 use crate::statistics::*;
 use core::f64::consts as f64_consts;
@@ -155,7 +156,25 @@ impl core::fmt::Display for Triangular {
 #[cfg_attr(docsrs, doc(cfg(feature = "rand")))]
 impl ::rand::distr::Distribution<f64> for Triangular {
     fn sample<R: ::rand::Rng + ?Sized>(&self, rng: &mut R) -> f64 {
-        sample_unchecked(rng, self.min, self.max, self.mode)
+        self.inverse_cdf(rand::RngExt::random(rng))
+    }
+}
+
+// Complement of the triangular tail from edge to x.
+fn tail_complement(edge: f64, opposite: f64, mode: f64, x: f64) -> f64 {
+    let u = fraction(edge, opposite, x);
+    let tail = u * fraction(edge, mode, x);
+    if tail > 0.5 {
+        let from_opposite = fraction(opposite, edge, x);
+        if from_opposite < f64::MIN_POSITIVE {
+            // Both denominators round to the same width and u rounds to one.
+            // Add the distances first so that two tiny terms round only once.
+            return ((x - opposite) + (x - mode)) / (edge - opposite);
+        }
+        // Expand 1 - u*v as (1 - u) + u*(1 - v) to retain small probabilities.
+        from_opposite + u * fraction(mode, edge, x)
+    } else {
+        1.0 - tail
     }
 }
 
@@ -184,9 +203,9 @@ impl ContinuousCDF<f64, f64> for Triangular {
         if x <= a {
             0.0
         } else if x <= c {
-            (x - a) * (x - a) / ((b - a) * (c - a))
+            fraction(a, b, x) * fraction(a, c, x)
         } else if x < b {
-            1.0 - (b - x) * (b - x) / ((b - a) * (b - c))
+            tail_complement(b, a, c, x)
         } else {
             1.0
         }
@@ -215,9 +234,9 @@ impl ContinuousCDF<f64, f64> for Triangular {
         if x <= a {
             1.0
         } else if x <= c {
-            1.0 - ((x - a) * (x - a) / ((b - a) * (c - a)))
+            tail_complement(a, b, c, x)
         } else if x < b {
-            (b - x) * (b - x) / ((b - a) * (b - c))
+            fraction(b, a, x) * fraction(b, c, x)
         } else {
             0.0
         }
@@ -244,10 +263,48 @@ impl ContinuousCDF<f64, f64> for Triangular {
             panic!("x must be in [0, 1]");
         }
 
-        if p < (c - a) / (b - a) {
-            a + ((c - a) * (b - a) * p).sqrt()
+        if p == 0.0 {
+            return a;
+        }
+        if p == 1.0 {
+            return b;
+        }
+
+        let mass = fraction(a, b, c);
+        if p < f64::MIN_POSITIVE && mass < f64::MIN_POSITIVE && (b - a).is_finite() {
+            // Compare in endpoint units before a subnormal mode probability
+            // rounds to zero or to p. Above the mode, 1 + sqrt(1 - t)
+            // rounds to two, so the displacement is half the excess mass.
+            let width = b - a;
+            let distance = width * p;
+            let to_mode = c - a;
+            return if distance < to_mode {
+                a + p.sqrt() * width.sqrt() * to_mode.sqrt()
+            } else {
+                a + distance.midpoint(to_mode)
+            };
+        }
+        if p == mass {
+            return c;
+        }
+        if p > mass && p < 0.5 {
+            // Measure from the mode when 1 - p could lose the lower tail.
+            // Rationalize 1 - sqrt(1 - t) to avoid subtracting near equals.
+            let t = (p - mass) / (1.0 - mass);
+            if t < f64::MIN_POSITIVE {
+                // The denominator rounds to two. Halve the width instead of t.
+                return c + b.midpoint(-c) * t;
+            }
+            return interpolate(c, b, t / (1.0 + (1.0 - t).sqrt()));
+        }
+        let (edge, opposite, tail) = if p < mass { (a, b, p) } else { (b, a, 1.0 - p) };
+        let product = (opposite - edge) * (c - edge) * tail;
+        if product.is_normal() {
+            edge + product.sqrt().copysign(c - edge)
         } else {
-            b - ((b - a) * (b - c) * (1.0 - p)).sqrt()
+            // Take the roots first so a subnormal tail keeps its precision.
+            let weight = tail.sqrt() / fraction(edge, opposite, c).sqrt();
+            interpolate(edge, c, weight)
         }
     }
 }
@@ -310,7 +367,7 @@ impl Distribution<f64> for Triangular {
     /// 1 / 2 + ln((max - min) / 2)
     /// ```
     fn entropy(&self) -> Option<f64> {
-        Some(0.5 + ((self.max - self.min) / 2.0).ln())
+        Some(0.5 + self.max.midpoint(-self.min).ln())
     }
 
     /// Returns the skewness of the triangular distribution
@@ -346,14 +403,7 @@ impl Median<f64> for Triangular {
     /// }
     /// ```
     fn median(&self) -> f64 {
-        let a = self.min;
-        let b = self.max;
-        let c = self.mode;
-        if c >= (a + b) / 2.0 {
-            a + ((b - a) * (c - a) / 2.0).sqrt()
-        } else {
-            b - ((b - a) * (b - c) / 2.0).sqrt()
-        }
+        self.inverse_cdf(0.5)
     }
 }
 
@@ -392,16 +442,20 @@ impl Continuous<f64, f64> for Triangular {
         let a = self.min;
         let b = self.max;
         let c = self.mode;
-        if a <= x && x <= c {
-            if c == a {
-                2.0 / (b - a)
-            } else {
-                2.0 * (x - a) / ((b - a) * (c - a))
-            }
+        let height = if x == c {
+            1.0
+        } else if a <= x && x < c {
+            fraction(a, c, x)
         } else if c < x && x <= b {
-            2.0 * (b - x) / ((b - a) * (b - c))
+            fraction(b, c, x)
         } else {
-            0.0
+            return 0.0;
+        };
+        let width = b - a;
+        if width.is_infinite() {
+            height / b.midpoint(-a)
+        } else {
+            (2.0 * height) / width
         }
     }
 
@@ -423,18 +477,24 @@ impl Continuous<f64, f64> for Triangular {
     /// } )
     /// ```
     fn ln_pdf(&self, x: f64) -> f64 {
-        self.pdf(x).ln()
-    }
-}
-
-#[cfg(feature = "rand")]
-#[cfg_attr(docsrs, doc(cfg(feature = "rand")))]
-fn sample_unchecked<R: ::rand::Rng + ?Sized>(rng: &mut R, min: f64, max: f64, mode: f64) -> f64 {
-    let f: f64 = ::rand::RngExt::random(rng);
-    if f < (mode - min) / (max - min) {
-        min + (f * (max - min) * (mode - min)).sqrt()
-    } else {
-        max - ((1.0 - f) * (max - min) * (max - mode)).sqrt()
+        let density = self.pdf(x);
+        if !(self.min..=self.max).contains(&x) {
+            return f64::NEG_INFINITY;
+        }
+        // Even a normal density may come from a rounded subnormal height
+        // when x lies very close to an endpoint of a narrow interval.
+        if density.is_normal() && !(x - self.min).is_subnormal() && !(self.max - x).is_subnormal() {
+            return density.ln();
+        }
+        // The density can overflow or underflow while its logarithm is finite.
+        let log_height = if x < self.mode {
+            ln_width(self.min, x) - ln_width(self.min, self.mode)
+        } else if x > self.mode {
+            ln_width(x, self.max) - ln_width(self.mode, self.max)
+        } else {
+            0.0
+        };
+        f64_consts::LN_2 - ln_width(self.min, self.max) + log_height
     }
 }
 
@@ -588,6 +648,139 @@ mod tests {
         test_exact(0.0, 1.0, 0.0, 2f64.ln(), ln_pdf(0.0));
         test_exact(-2.0, 5.0, -2.0, (2.0f64 / 7.0).ln(), ln_pdf(-2.0));
         test_exact(0.0, 1.0, 1.0, 2f64.ln(), ln_pdf(1.0));
+    }
+
+    #[test]
+    #[cfg(feature = "rand")]
+    fn test_wide_support_samples() {
+        use rand::{distr::Distribution as _, rngs::StdRng, SeedableRng};
+        let mut rng = StdRng::seed_from_u64(490);
+        let dist = create_ok(-1e308, 1e308, 5e307);
+        for _ in 0..32 {
+            assert!((-1e308..=1e308).contains(&dist.sample(&mut rng)));
+        }
+    }
+
+    #[test]
+    fn test_wide_support() {
+        for r in [1e154, 1e200, 1e308] {
+            let dist = create_ok(-r, r, 0.0);
+            assert_eq!(dist.cdf(0.0), 0.5);
+            assert_eq!(dist.sf(0.0), 0.5);
+            assert_eq!(dist.cdf(-r / 2.0), 0.125);
+            assert_eq!(dist.sf(r / 2.0), 0.125);
+            assert_eq!(dist.inverse_cdf(0.5), 0.0);
+            assert_eq!(dist.median(), 0.0);
+            crate::prec::assert_relative_eq!(dist.inverse_cdf(0.125), -r / 2.0);
+            crate::prec::assert_relative_eq!(dist.inverse_cdf(0.875), r / 2.0);
+            crate::prec::assert_relative_eq!(dist.pdf(0.0), 1.0 / r, epsilon = 0.0);
+            crate::prec::assert_relative_eq!(dist.ln_pdf(0.0), -r.ln());
+            crate::prec::assert_relative_eq!(dist.entropy().unwrap(), r.ln() + 0.5);
+        }
+
+        let dist = create_ok(-1e308, 1e308, 5e307);
+        assert_eq!(dist.inverse_cdf(0.75), 5e307);
+        for p in [0.1, 0.25, 0.6, 0.95] {
+            crate::prec::assert_relative_eq!(dist.cdf(dist.inverse_cdf(p)), p);
+        }
+    }
+
+    #[test]
+    fn extreme_log_density() {
+        let left = create_ok(0.0, 1e308, 1.0);
+        let right = create_ok(-1e308, 0.0, -1.0);
+        let expected = 2e-17_f64.ln() - 1e308_f64.ln();
+        crate::prec::assert_relative_eq!(left.ln_pdf(1e-17), expected);
+        crate::prec::assert_relative_eq!(right.ln_pdf(-1e-17), expected);
+        assert_eq!(left.ln_pdf(0.0), f64::NEG_INFINITY);
+        assert_eq!(right.ln_pdf(1.0), f64::NEG_INFINITY);
+
+        // Both the width and the distance to the mode overflow.
+        let wide = create_ok(-1e308, 1e308, 1e308);
+        crate::prec::assert_relative_eq!(wide.ln_pdf(0.0), 0.5_f64.ln() - 1e308_f64.ln());
+        let tiny = f64::from_bits(1);
+        let narrow = create_ok(0.0, tiny, 0.0);
+        crate::prec::assert_relative_eq!(narrow.ln_pdf(0.0), f64_consts::LN_2 - tiny.ln());
+
+        // A subnormal relative height can round before the final division.
+        let d = create_ok(0.0, 1e-8, 3.75e-9);
+        let expected = (2.0 * tiny / (1e-8 * 3.75e-9)).ln();
+        crate::prec::assert_relative_eq!(d.ln_pdf(tiny), expected);
+    }
+
+    #[test]
+    fn extreme_quantile_with_interior_mode() {
+        let d = create_ok(0.0, 1e308, 7.5e307);
+        let p = f64::from_bits(1);
+        let expected = (p * 1e308 * 7.5e307).sqrt();
+        crate::prec::assert_relative_eq!(d.inverse_cdf(p), expected);
+        assert_eq!(d.cdf(d.inverse_cdf(p)), p);
+    }
+
+    #[test]
+    fn subnormal_complementary_tails() {
+        let left = create_ok(0.0, 1e308, 0.0);
+        let right = create_ok(-1e308, 0.0, 0.0);
+        let tiny = f64::from_bits(1);
+        assert_eq!(left.cdf(2e-16), tiny);
+        assert_eq!(right.sf(-2e-16), tiny);
+        assert_eq!(left.cdf(1e-16), 0.0);
+        assert_eq!(right.sf(-1e-16), 0.0);
+    }
+
+    #[test]
+    fn subnormal_mode_mass() {
+        let tiny = f64::from_bits(1);
+        let width = 1e308;
+        // The mode probability rounds to zero or to the same value as p.
+        for mode in [0.0, 1e-16, 4e-16, 6e-16] {
+            let dist = create_ok(0.0, width, mode);
+            let x = dist.inverse_cdf(tiny);
+            let expected = if mode <= width * tiny {
+                (width * tiny + mode) / 2.0
+            } else {
+                (width * tiny * mode).sqrt()
+            };
+            crate::prec::assert_relative_eq!(x, expected, epsilon = 0.0);
+            assert_eq!(dist.cdf(x), tiny);
+        }
+    }
+
+    #[test]
+    fn test_inverse_cdf_near_lower_mode() {
+        let narrow = create_ok(1e-200, 1e-160, 1e-200);
+        assert_eq!(narrow.inverse_cdf(1e-300), narrow.min());
+
+        // Even if 1 - p rounds to one, the quantile may be far from the mode.
+        let unit = create_ok(0.0, 1.0, 0.0);
+        crate::prec::assert_relative_eq!(unit.inverse_cdf(1e-30), 5e-31, epsilon = 0.0);
+        let wide = create_ok(0.0, 1e308, 0.0);
+        let tiny = f64::from_bits(1);
+        assert_eq!(wide.inverse_cdf(tiny), 5e307 * tiny);
+        let interior = create_ok(0.0, 1.0, 1e-30);
+        let q = interior.inverse_cdf(3e-30);
+        crate::prec::assert_relative_eq!(q, 2e-30, epsilon = 0.0);
+        crate::prec::assert_relative_eq!(interior.cdf(q), 3e-30, epsilon = 0.0);
+    }
+
+    #[test]
+    fn test_wide_support_endpoint_modes() {
+        let r = 1e308_f64;
+        let near_edge = r.next_down();
+        let gap = (r - near_edge) / r;
+        let left = create_ok(-r, r, -r);
+        let right = create_ok(-r, r, r);
+        crate::prec::assert_relative_eq!(left.cdf(-near_edge), gap, epsilon = 0.0);
+        crate::prec::assert_relative_eq!(right.sf(near_edge), gap, epsilon = 0.0);
+        for mode in [-r, r] {
+            let dist = create_ok(-r, r, mode);
+            assert_eq!(dist.inverse_cdf(0.0), -r);
+            assert_eq!(dist.inverse_cdf(1.0), r);
+            crate::prec::assert_relative_eq!(dist.pdf(mode), 1.0 / r, epsilon = 0.0);
+            for p in [0.1, 0.5, 0.9] {
+                crate::prec::assert_relative_eq!(dist.cdf(dist.inverse_cdf(p)), p);
+            }
+        }
     }
 
     #[test]

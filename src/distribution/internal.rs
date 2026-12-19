@@ -1,5 +1,43 @@
 use num_traits::Num;
 
+/// Log of the distance between ordered endpoints, even if it overflows.
+pub(super) fn ln_width(min: f64, max: f64) -> f64 {
+    #[cfg(not(feature = "std"))]
+    use num_traits::Float as _;
+    let width = max - min;
+    if width.is_infinite() {
+        max.midpoint(-min).ln() + core::f64::consts::LN_2
+    } else {
+        width.ln()
+    }
+}
+
+/// Position of x along a finite interval in either direction.
+pub(super) fn fraction(start: f64, end: f64, x: f64) -> f64 {
+    let width = end - start;
+    if width.is_infinite() {
+        x.midpoint(-start) / end.midpoint(-start)
+    } else {
+        (x - start) / width
+    }
+}
+
+/// Interpolate even when the distance between finite endpoints overflows.
+pub(super) fn interpolate(start: f64, end: f64, p: f64) -> f64 {
+    if p == 0.0 {
+        return start;
+    }
+    if p == 1.0 {
+        return end;
+    }
+    let width = end - start;
+    if width.is_infinite() {
+        start * (1.0 - p) + end * p
+    } else {
+        start + width * p
+    }
+}
+
 /// Implements univariate function bisection searching for criteria
 /// ```text
 /// smallest k such that f(k) >= z
@@ -522,6 +560,11 @@ pub(super) mod density_util {
 
 #[cfg(test)]
 mod test {
+    #[test]
+    fn interpolate_preserves_endpoints() {
+        assert_eq!(super::interpolate(1e-160, 1e-200, 1.0), 1e-200);
+        assert!(super::interpolate(-0.0, 1.0, 0.0).is_sign_negative());
+    }
 
     #[cfg(feature = "std")]
     #[test]
