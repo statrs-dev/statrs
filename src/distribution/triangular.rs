@@ -165,8 +165,14 @@ fn tail_complement(edge: f64, opposite: f64, mode: f64, x: f64) -> f64 {
     let u = fraction(edge, opposite, x);
     let tail = u * fraction(edge, mode, x);
     if tail > 0.5 {
+        let from_opposite = fraction(opposite, edge, x);
+        if from_opposite < f64::MIN_POSITIVE {
+            // Both denominators round to the same width and u rounds to one.
+            // Add the distances first so that two tiny terms round only once.
+            return ((x - opposite) + (x - mode)) / (edge - opposite);
+        }
         // Expand 1 - u*v as (1 - u) + u*(1 - v) to retain small probabilities.
-        fraction(opposite, edge, x) + u * fraction(mode, edge, x)
+        from_opposite + u * fraction(mode, edge, x)
     } else {
         1.0 - tail
     }
@@ -265,6 +271,19 @@ impl ContinuousCDF<f64, f64> for Triangular {
         }
 
         let mass = fraction(a, b, c);
+        if p < f64::MIN_POSITIVE && mass < f64::MIN_POSITIVE && (b - a).is_finite() {
+            // Compare in endpoint units before a subnormal mode probability
+            // rounds to zero or to p. Above the mode, 1 + sqrt(1 - t)
+            // rounds to two, so the displacement is half the excess mass.
+            let width = b - a;
+            let distance = width * p;
+            let to_mode = c - a;
+            return if distance < to_mode {
+                a + p.sqrt() * width.sqrt() * to_mode.sqrt()
+            } else {
+                a + distance.midpoint(to_mode)
+            };
+        }
         if p == mass {
             return c;
         }
@@ -646,6 +665,35 @@ mod tests {
         assert_eq!(dist.inverse_cdf(0.75), 5e307);
         for p in [0.1, 0.25, 0.6, 0.95] {
             crate::prec::assert_relative_eq!(dist.cdf(dist.inverse_cdf(p)), p);
+        }
+    }
+
+    #[test]
+    fn subnormal_complementary_tails() {
+        let left = create_ok(0.0, 1e308, 0.0);
+        let right = create_ok(-1e308, 0.0, 0.0);
+        let tiny = f64::from_bits(1);
+        assert_eq!(left.cdf(2e-16), tiny);
+        assert_eq!(right.sf(-2e-16), tiny);
+        assert_eq!(left.cdf(1e-16), 0.0);
+        assert_eq!(right.sf(-1e-16), 0.0);
+    }
+
+    #[test]
+    fn subnormal_mode_mass() {
+        let tiny = f64::from_bits(1);
+        let width = 1e308;
+        // The mode probability rounds to zero or to the same value as p.
+        for mode in [0.0, 1e-16, 4e-16, 6e-16] {
+            let dist = create_ok(0.0, width, mode);
+            let x = dist.inverse_cdf(tiny);
+            let expected = if mode <= width * tiny {
+                (width * tiny + mode) / 2.0
+            } else {
+                (width * tiny * mode).sqrt()
+            };
+            crate::prec::assert_relative_eq!(x, expected, epsilon = 0.0);
+            assert_eq!(dist.cdf(x), tiny);
         }
     }
 
