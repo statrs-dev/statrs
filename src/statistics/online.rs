@@ -274,17 +274,19 @@ impl<const ORDER: usize> crate::statistics::Accumulate for OnlineMoments<ORDER> 
         // before M2 before mean; each step uses the previous observation's
         // lower-order accumulators.
         let mut delta = shifted - self.m[0];
-        let delta_n = if delta.is_infinite() && x.is_finite() {
-            // Work in the original coordinates and divide before subtracting.
+        let (delta_n, new_mean) = if delta.is_infinite() && x.is_finite() {
+            // Rebase and weight the inputs separately. Adding the rounded
+            // increment to the old mean can erase a small residual.
             self.m[0] += self.offset;
             self.offset = 0.0;
             shifted = x;
             delta = x - self.m[0];
-            x / n - self.m[0] / n
+            let mean = ((n - 1.0) / n) * self.m[0] + x / n;
+            (x / n - self.m[0] / n, mean)
         } else {
-            delta / n
+            let delta_n = delta / n;
+            (delta_n, self.m[0] + delta_n)
         };
-        let new_mean = self.m[0] + delta_n;
         let delta2 = shifted - new_mean;
 
         if let Some(&old_m2) = self.m.get(1) {
@@ -315,6 +317,19 @@ mod tests {
         let pair = OnlineMoments::<3>::default().push(-f64::MAX).push(f64::MAX);
         assert_eq!(pair.mean(), Some(0.0));
         assert_eq!(pair.push(3.0).mean(), Some(1.0));
+    }
+
+    #[test]
+    fn mean_of_nearly_opposite_extremes() {
+        use crate::statistics::Statistics;
+
+        let a = f64::MAX;
+        let b = -a.next_down();
+        let expected = (a + b) / 2.0;
+        assert_eq!([b, a].mean(), expected);
+        assert_eq!([a, b].mean(), expected);
+        assert_eq!([-a, -b].mean(), -expected);
+        assert_eq!([-b, -a].mean(), -expected);
     }
 
     #[test]
