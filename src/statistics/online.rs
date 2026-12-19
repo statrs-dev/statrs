@@ -215,11 +215,11 @@ impl<const ORDER: usize> OnlineMoments<ORDER> {
         m[0] = self.m[0] + delta * nb / n;
         if !m[0].is_finite() {
             // The difference or the product with the count may overflow
-            // even when both means are finite. Weight the means separately.
+            // even when both means are finite.
             let a = self.offset + self.m[0];
             let b = other.offset + other.m[0];
             offset = 0.0;
-            m[0] = (na / n) * a + (nb / n) * b;
+            m[0] = weighted_mean(a, na, b, nb);
             delta = b - a;
         }
         if let (Some(&m2a), Some(&m2b)) = (self.m.get(1), other.m.get(1)) {
@@ -238,6 +238,21 @@ impl<const ORDER: usize> OnlineMoments<ORDER> {
             m,
         }
     }
+}
+
+// Used only when the ordinary update overflows. For opposite signs, divide
+// both weights by the larger count so the terms can cancel before the final
+// division. Neither term needs to be multiplied by its count.
+fn weighted_mean(a: f64, na: f64, b: f64, nb: f64) -> f64 {
+    if a.is_sign_positive() == b.is_sign_positive() {
+        return a + (b - a) * (nb / (na + nb));
+    }
+    let (a, na, b, nb) = if na >= nb {
+        (a, na, b, nb)
+    } else {
+        (b, nb, a, na)
+    };
+    (a + b / (na / nb)) / ((na + nb) / na)
 }
 
 /// Single-pass mean accumulator (alias of [`OnlineMoments<2>`]).
@@ -275,13 +290,13 @@ impl<const ORDER: usize> crate::statistics::Accumulate for OnlineMoments<ORDER> 
         // lower-order accumulators.
         let mut delta = shifted - self.m[0];
         let (delta_n, new_mean) = if delta.is_infinite() && x.is_finite() {
-            // Rebase and weight the inputs separately. Adding the rounded
+            // Rebase and compute the mean directly. Adding the rounded
             // increment to the old mean can erase a small residual.
             self.m[0] += self.offset;
             self.offset = 0.0;
             shifted = x;
             delta = x - self.m[0];
-            let mean = ((n - 1.0) / n) * self.m[0] + x / n;
+            let mean = weighted_mean(self.m[0], n - 1.0, x, 1.0);
             (x / n - self.m[0] / n, mean)
         } else {
             let delta_n = delta / n;
@@ -330,6 +345,33 @@ mod tests {
         assert_eq!([a, b].mean(), expected);
         assert_eq!([-a, -b].mean(), -expected);
         assert_eq!([-b, -a].mean(), -expected);
+    }
+
+    #[test]
+    fn cancellation_after_unequal_pushes() {
+        use crate::statistics::Statistics;
+
+        for x in [f64::MAX, -f64::MAX] {
+            assert_eq!([x, x, -x, -x].mean(), 0.0);
+            assert_eq!([x, x, -x, -x, 3.0].mean(), 0.6);
+        }
+    }
+
+    #[test]
+    fn cancellation_after_unequal_merges() {
+        let p = 2.0_f64.powi(1022);
+        let a = || {
+            [2.0 * p; 3]
+                .into_iter()
+                .fold(OnlineMean::default(), OnlineMean::push)
+        };
+        let b = || {
+            [-3.0 * p; 2]
+                .into_iter()
+                .fold(OnlineMean::default(), OnlineMean::push)
+        };
+        assert_eq!(a().merge(b()).mean(), Some(0.0));
+        assert_eq!(b().merge(a()).mean(), Some(0.0));
     }
 
     #[test]
