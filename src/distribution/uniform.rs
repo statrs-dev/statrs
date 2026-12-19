@@ -1,8 +1,6 @@
-use crate::distribution::internal::{fraction, interpolate};
+use crate::distribution::internal::{fraction, interpolate, ln_width};
 use crate::distribution::{Continuous, ContinuousCDF};
 use crate::statistics::*;
-#[cfg(not(feature = "std"))]
-use num_traits::Float as _;
 
 /// Implements the [Continuous
 /// Uniform](https://en.wikipedia.org/wiki/Uniform_distribution_(continuous))
@@ -135,15 +133,6 @@ impl Uniform {
     pub fn max(&self) -> f64 {
         self.max
     }
-
-    fn ln_width(&self) -> f64 {
-        let width = self.max - self.min;
-        if width.is_infinite() {
-            self.max.midpoint(-self.min).ln() + core::f64::consts::LN_2
-        } else {
-            width.ln()
-        }
-    }
 }
 
 impl Default for Uniform {
@@ -260,7 +249,7 @@ impl Distribution<f64> for Uniform {
     /// ln(max - min)
     /// ```
     fn entropy(&self) -> Option<f64> {
-        Some(self.ln_width())
+        Some(ln_width(self.min, self.max))
     }
 
     /// Returns the skewness for the continuous uniform distribution
@@ -349,7 +338,7 @@ impl Continuous<f64, f64> for Uniform {
         if x < self.min || x > self.max {
             f64::NEG_INFINITY
         } else {
-            -self.ln_width()
+            -ln_width(self.min, self.max)
         }
     }
 }

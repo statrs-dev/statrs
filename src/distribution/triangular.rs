@@ -1,4 +1,4 @@
-use crate::distribution::internal::{fraction, interpolate};
+use crate::distribution::internal::{fraction, interpolate, ln_width};
 use crate::distribution::{Continuous, ContinuousCDF};
 use crate::statistics::*;
 use core::f64::consts as f64_consts;
@@ -302,8 +302,8 @@ impl ContinuousCDF<f64, f64> for Triangular {
         if product.is_normal() {
             edge + product.sqrt().copysign(c - edge)
         } else {
-            // Invert the tail relative to its mass before restoring units.
-            let weight = (tail / fraction(edge, opposite, c)).sqrt();
+            // Take the roots first so a subnormal tail keeps its precision.
+            let weight = tail.sqrt() / fraction(edge, opposite, c).sqrt();
             interpolate(edge, c, weight)
         }
     }
@@ -477,7 +477,24 @@ impl Continuous<f64, f64> for Triangular {
     /// } )
     /// ```
     fn ln_pdf(&self, x: f64) -> f64 {
-        self.pdf(x).ln()
+        let density = self.pdf(x);
+        if !(self.min..=self.max).contains(&x) {
+            return f64::NEG_INFINITY;
+        }
+        // Even a normal density may come from a rounded subnormal height
+        // when x lies very close to an endpoint of a narrow interval.
+        if density.is_normal() && !(x - self.min).is_subnormal() && !(self.max - x).is_subnormal() {
+            return density.ln();
+        }
+        // The density can overflow or underflow while its logarithm is finite.
+        let log_height = if x < self.mode {
+            ln_width(self.min, x) - ln_width(self.min, self.mode)
+        } else if x > self.mode {
+            ln_width(x, self.max) - ln_width(self.mode, self.max)
+        } else {
+            0.0
+        };
+        f64_consts::LN_2 - ln_width(self.min, self.max) + log_height
     }
 }
 
@@ -666,6 +683,38 @@ mod tests {
         for p in [0.1, 0.25, 0.6, 0.95] {
             crate::prec::assert_relative_eq!(dist.cdf(dist.inverse_cdf(p)), p);
         }
+    }
+
+    #[test]
+    fn extreme_log_density() {
+        let left = create_ok(0.0, 1e308, 1.0);
+        let right = create_ok(-1e308, 0.0, -1.0);
+        let expected = 2e-17_f64.ln() - 1e308_f64.ln();
+        crate::prec::assert_relative_eq!(left.ln_pdf(1e-17), expected);
+        crate::prec::assert_relative_eq!(right.ln_pdf(-1e-17), expected);
+        assert_eq!(left.ln_pdf(0.0), f64::NEG_INFINITY);
+        assert_eq!(right.ln_pdf(1.0), f64::NEG_INFINITY);
+
+        // Both the width and the distance to the mode overflow.
+        let wide = create_ok(-1e308, 1e308, 1e308);
+        crate::prec::assert_relative_eq!(wide.ln_pdf(0.0), 0.5_f64.ln() - 1e308_f64.ln());
+        let tiny = f64::from_bits(1);
+        let narrow = create_ok(0.0, tiny, 0.0);
+        crate::prec::assert_relative_eq!(narrow.ln_pdf(0.0), f64_consts::LN_2 - tiny.ln());
+
+        // A subnormal relative height can round before the final division.
+        let d = create_ok(0.0, 1e-8, 3.75e-9);
+        let expected = (2.0 * tiny / (1e-8 * 3.75e-9)).ln();
+        crate::prec::assert_relative_eq!(d.ln_pdf(tiny), expected);
+    }
+
+    #[test]
+    fn extreme_quantile_with_interior_mode() {
+        let d = create_ok(0.0, 1e308, 7.5e307);
+        let p = f64::from_bits(1);
+        let expected = (p * 1e308 * 7.5e307).sqrt();
+        crate::prec::assert_relative_eq!(d.inverse_cdf(p), expected);
+        assert_eq!(d.cdf(d.inverse_cdf(p)), p);
     }
 
     #[test]

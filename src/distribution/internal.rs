@@ -1,5 +1,17 @@
 use num_traits::Num;
 
+/// Log of the distance between ordered endpoints, even if it overflows.
+pub(super) fn ln_width(min: f64, max: f64) -> f64 {
+    #[cfg(not(feature = "std"))]
+    use num_traits::Float as _;
+    let width = max - min;
+    if width.is_infinite() {
+        max.midpoint(-min).ln() + core::f64::consts::LN_2
+    } else {
+        width.ln()
+    }
+}
+
 /// Position of x along a finite interval in either direction.
 pub(super) fn fraction(start: f64, end: f64, x: f64) -> f64 {
     let width = end - start;
