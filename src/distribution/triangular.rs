@@ -268,6 +268,16 @@ impl ContinuousCDF<f64, f64> for Triangular {
         if p == mass {
             return c;
         }
+        if p > mass && p < 0.5 {
+            // Measure from the mode when 1 - p could lose the lower tail.
+            // Rationalize 1 - sqrt(1 - t) to avoid subtracting near equals.
+            let t = (p - mass) / (1.0 - mass);
+            if t < f64::MIN_POSITIVE {
+                // The denominator rounds to two. Halve the width instead of t.
+                return c + b.midpoint(-c) * t;
+            }
+            return interpolate(c, b, t / (1.0 + (1.0 - t).sqrt()));
+        }
         let (edge, opposite, tail) = if p < mass { (a, b, p) } else { (b, a, 1.0 - p) };
         let product = (opposite - edge) * (c - edge) * tail;
         if product.is_normal() {
@@ -637,6 +647,23 @@ mod tests {
         for p in [0.1, 0.25, 0.6, 0.95] {
             crate::prec::assert_relative_eq!(dist.cdf(dist.inverse_cdf(p)), p);
         }
+    }
+
+    #[test]
+    fn test_inverse_cdf_near_lower_mode() {
+        let narrow = create_ok(1e-200, 1e-160, 1e-200);
+        assert_eq!(narrow.inverse_cdf(1e-300), narrow.min());
+
+        // Even if 1 - p rounds to one, the quantile may be far from the mode.
+        let unit = create_ok(0.0, 1.0, 0.0);
+        crate::prec::assert_relative_eq!(unit.inverse_cdf(1e-30), 5e-31, epsilon = 0.0);
+        let wide = create_ok(0.0, 1e308, 0.0);
+        let tiny = f64::from_bits(1);
+        assert_eq!(wide.inverse_cdf(tiny), 5e307 * tiny);
+        let interior = create_ok(0.0, 1.0, 1e-30);
+        let q = interior.inverse_cdf(3e-30);
+        crate::prec::assert_relative_eq!(q, 2e-30, epsilon = 0.0);
+        crate::prec::assert_relative_eq!(interior.cdf(q), 3e-30, epsilon = 0.0);
     }
 
     #[test]

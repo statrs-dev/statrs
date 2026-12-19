@@ -12,6 +12,12 @@ pub(super) fn fraction(start: f64, end: f64, x: f64) -> f64 {
 
 /// Interpolate even when the distance between finite endpoints overflows.
 pub(super) fn interpolate(start: f64, end: f64, p: f64) -> f64 {
+    if p == 0.0 {
+        return start;
+    }
+    if p == 1.0 {
+        return end;
+    }
     let width = end - start;
     if width.is_infinite() {
         start * (1.0 - p) + end * p
@@ -542,6 +548,11 @@ pub(super) mod density_util {
 
 #[cfg(test)]
 mod test {
+    #[test]
+    fn interpolate_preserves_endpoints() {
+        assert_eq!(super::interpolate(1e-160, 1e-200, 1.0), 1e-200);
+        assert!(super::interpolate(-0.0, 1.0, 0.0).is_sign_negative());
+    }
 
     #[cfg(feature = "std")]
     #[test]
