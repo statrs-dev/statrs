@@ -244,14 +244,16 @@ impl<const ORDER: usize> OnlineMoments<ORDER> {
 // both weights by the larger count so the terms can cancel before the final
 // division. Neither term needs to be multiplied by its count.
 fn weighted_mean(a: f64, na: f64, b: f64, nb: f64) -> f64 {
-    if a.is_sign_positive() == b.is_sign_positive() {
-        return a + (b - a) * (nb / (na + nb));
-    }
     let (a, na, b, nb) = if na >= nb {
         (a, na, b, nb)
     } else {
         (b, nb, a, na)
     };
+    if a.is_sign_positive() == b.is_sign_positive() {
+        // Interpolate from the heavier endpoint so the fraction stays
+        // at most one half, even when the larger weight rounds to one.
+        return a + (b - a) * (nb / (na + nb));
+    }
     (a + b / (na / nb)) / ((na + nb) / na)
 }
 
@@ -372,6 +374,20 @@ mod tests {
         };
         assert_eq!(a().merge(b()).mean(), Some(0.0));
         assert_eq!(b().merge(a()).mean(), Some(0.0));
+    }
+
+    #[test]
+    fn merge_with_a_weight_rounded_to_one() {
+        for sign in [1.0, -1.0] {
+            let small = || OnlineMean::default().push(sign * 3e307);
+            let large = || OnlineMean {
+                count: 1 << 53,
+                ..OnlineMean::default().push(sign * f64::MAX)
+            };
+            let expected = Some(sign * f64::MAX.next_down());
+            assert_eq!(small().merge(large()).mean(), expected);
+            assert_eq!(large().merge(small()).mean(), expected);
+        }
     }
 
     #[test]
