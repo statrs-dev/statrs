@@ -117,7 +117,7 @@ impl ContinuousCDF<f64, f64> for Exp {
         if x < 0.0 {
             0.0
         } else {
-            1.0 - (-self.rate * x).exp()
+            -(-self.rate * x).exp_m1()
         }
     }
 
@@ -452,6 +452,24 @@ mod tests {
         test_exact(1.0, 1.0, cdf(f64::INFINITY));
         test_exact(10.0, 1.0, cdf(f64::INFINITY));
         test_exact(f64::INFINITY, 1.0, cdf(f64::INFINITY));
+    }
+
+    #[test]
+    fn test_cdf_small_rate_times_x() {
+        // 1 - exp(-x) cancels catastrophically for tiny x; the absolute
+        // tolerance of `test_relative` would hide that, so compare relatively.
+        for (rate, x, expected) in [
+            (1.0, 1e-12, 9.999999999995e-13),
+            (1.0, 1e-16, 1e-16),
+            (1.0, 1e-17, 1e-17),
+            (1e-16, 1.0, 1e-16),
+        ] {
+            let got = create_and_get(rate, |d: Exp| d.cdf(x));
+            assert!(
+                ((got - expected) / expected).abs() < 1e-15,
+                "cdf({x}) with rate {rate}: got {got:e}, expected {expected:e}"
+            );
+        }
     }
 
     #[test]
