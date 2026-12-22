@@ -259,7 +259,7 @@ impl Distribution<f64> for LogNormal {
     /// where `μ` is the location and `σ` is the scale
     fn variance(&self) -> Option<f64> {
         let sigma2 = self.scale * self.scale;
-        Some((sigma2.exp() - 1.0) * (self.location + self.location + sigma2).exp())
+        Some(sigma2.exp_m1() * (self.location + self.location + sigma2).exp())
     }
 
     /// Returns the entropy of the log-normal distribution
@@ -285,8 +285,8 @@ impl Distribution<f64> for LogNormal {
     ///
     /// where `μ` is the location and `σ` is the scale
     fn skewness(&self) -> Option<f64> {
-        let expsigma2 = (self.scale * self.scale).exp();
-        Some((expsigma2 + 2.0) * (expsigma2 - 1.0).sqrt())
+        let sigma2 = self.scale * self.scale;
+        Some((sigma2.exp() + 2.0) * sigma2.exp_m1().sqrt())
     }
 }
 
@@ -526,6 +526,26 @@ mod tests {
         test_exact(5.5, 1.5, 33.46804679732172529147579024311650645764144530123, skewness);
         test_absolute(5.5, 2.5, 11824.007933610287521341659465200553739278936344799, 1e-11, skewness);
         test_absolute(5.5, 5.5, 50829064464591483629.132631635472412625371367420496, 1e4, skewness);
+    }
+
+    #[test]
+    fn test_variance_skewness_small_scale() {
+        // exp(sigma^2) - 1 cancels for small sigma, and was 0 from about 1e-8.
+        // Expected values are exact arithmetic at 60 decimal digits on the
+        // binary64 inputs, rounded to binary64.
+        let cases = [
+            (0.0, 1e-2, 1.0001500116672917232e-4, 3.0001750090628671874e-2),
+            (0.0, 1e-6, 1.0000000000014998506e-12, 3.0000000000017500461e-6),
+            (0.0, 1e-8, 1.0000000000000002256e-16, 3.0000000000000003936e-8),
+            (1.5, 1e-8, 2.0085536923187670900e-15, 3.0000000000000003936e-8),
+            (0.0, 1e-10, 1.0000000000000000956e-20, 2.9999999999999999800e-10),
+        ];
+
+        for (location, scale, variance, skewness) in cases {
+            let d = create_ok(location, scale);
+            prec::assert_relative_eq!(d.variance().unwrap(), variance, epsilon = 0.0, max_relative = 1e-14);
+            prec::assert_relative_eq!(d.skewness().unwrap(), skewness, epsilon = 0.0, max_relative = 1e-14);
+        }
     }
 
     #[test]
