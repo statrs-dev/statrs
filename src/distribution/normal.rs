@@ -340,7 +340,20 @@ pub fn sf_unchecked(x: f64, mean: f64, std_dev: f64) -> f64 {
 /// with the given mean and standard deviation at x
 pub fn pdf_unchecked(x: f64, mean: f64, std_dev: f64) -> f64 {
     let d = (x - mean) / std_dev;
-    (-0.5 * d * d).exp() / (consts::SQRT_2PI * std_dev)
+    let log_kernel = -0.5 * d * d;
+    let kernel = log_kernel.exp();
+    let normalizer = consts::SQRT_2PI * std_dev;
+
+    if kernel < f64::MIN_POSITIVE && normalizer < 1.0 {
+        // The division can lift a tiny kernel back into range. Apply it
+        // before exponentiating so the kernel does not round away first.
+        (log_kernel - consts::LN_SQRT_2PI - std_dev.ln()).exp()
+    } else if normalizer.is_infinite() {
+        // The product can overflow even when the reciprocal is representable.
+        (kernel / consts::SQRT_2PI) / std_dev
+    } else {
+        kernel / normalizer
+    }
 }
 
 /// performs an unchecked log(pdf) calculation for a normal distribution
@@ -478,6 +491,20 @@ mod tests {
         test_exact(-5.0, f64::INFINITY, 0.0, pdf(-5.0));
         test_exact(-5.0, f64::INFINITY, 0.0, pdf(0.0));
         test_exact(-5.0, f64::INFINITY, 0.0, pdf(100.0));
+    }
+
+    #[test]
+    fn test_pdf_extreme_standard_deviations() {
+        // References from the Gaussian density evaluated at the exact f64
+        // inputs with 100-digit arithmetic.
+        let wide = Normal::new(0.0, 1e308).unwrap();
+        assert!(wide.pdf(0.0).to_bits().abs_diff(3.989422804014326e-309_f64.to_bits()) <= 1);
+        assert!(wide.pdf(1e308).to_bits().abs_diff(2.41970724519143e-309_f64.to_bits()) <= 1);
+
+        let narrow = Normal::new(0.0, 1e-300).unwrap();
+        prec::assert_abs_diff_eq!(narrow.pdf(4e-299), 1.4632702508383808e-48, epsilon = 1e-60);
+        prec::assert_abs_diff_eq!(narrow.pdf(3.8e-299), 1.0972210520075238e-14, epsilon = 1e-26);
+        assert_eq!(Normal::standard().pdf(40.0), 0.0);
     }
 
     #[test]
