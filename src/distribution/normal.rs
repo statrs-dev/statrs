@@ -339,7 +339,17 @@ pub fn sf_unchecked(x: f64, mean: f64, std_dev: f64) -> f64 {
 /// performs an unchecked pdf calculation for a normal distribution
 /// with the given mean and standard deviation at x
 pub fn pdf_unchecked(x: f64, mean: f64, std_dev: f64) -> f64 {
-    let d = (x - mean) / std_dev;
+    let delta = x - mean;
+    let d = if delta.is_infinite()
+        && x.is_finite()
+        && mean.is_finite()
+        && std_dev.is_finite()
+        && std_dev > 0.0
+    {
+        x / std_dev - mean / std_dev
+    } else {
+        delta / std_dev
+    };
     let log_kernel = -0.5 * d * d;
     let kernel = log_kernel.exp();
     let normalizer = consts::SQRT_2PI * std_dev;
@@ -500,6 +510,10 @@ mod tests {
         let wide = Normal::new(0.0, 1e308).unwrap();
         assert!(wide.pdf(0.0).to_bits().abs_diff(3.989422804014326e-309_f64.to_bits()) <= 1);
         assert!(wide.pdf(1e308).to_bits().abs_diff(2.41970724519143e-309_f64.to_bits()) <= 1);
+
+        let shifted = Normal::new(-1e308, 1e308).unwrap();
+        let expected = 5.3990966513188e-310_f64;
+        assert!(shifted.pdf(1e308).to_bits().abs_diff(expected.to_bits()) <= 1);
 
         let narrow = Normal::new(0.0, 1e-300).unwrap();
         prec::assert_abs_diff_eq!(narrow.pdf(4e-299), 1.4632702508383808e-48, epsilon = 1e-60);
