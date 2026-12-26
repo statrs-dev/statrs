@@ -106,6 +106,11 @@ impl DiscreteUniform {
     pub fn max(&self) -> i64 {
         self.max
     }
+
+    // The inclusive range can contain up to 2^64 values.
+    fn count(&self) -> i128 {
+        i128::from(self.max) - i128::from(self.min) + 1
+    }
 }
 
 impl core::fmt::Display for DiscreteUniform {
@@ -145,25 +150,40 @@ impl DiscreteCDF<i64, f64> for DiscreteUniform {
         } else if x >= self.max {
             1.0
         } else {
-            let lower = self.min as f64;
-            let upper = self.max as f64;
-            let ans = (x as f64 - lower + 1.0) / (upper - lower + 1.0);
-            if ans > 1.0 { 1.0 } else { ans }
+            (i128::from(x) - i128::from(self.min) + 1) as f64 / self.count() as f64
         }
     }
 
     fn sf(&self, x: i64) -> f64 {
-        // 1. - self.cdf(x)
         if x < self.min {
             1.0
         } else if x >= self.max {
             0.0
         } else {
-            let lower = self.min as f64;
-            let upper = self.max as f64;
-            let ans = (upper - x as f64) / (upper - lower + 1.0);
-            if ans > 1.0 { 1.0 } else { ans }
+            (i128::from(self.max) - i128::from(x)) as f64 / self.count() as f64
         }
+    }
+
+    fn inverse_cdf(&self, p: f64) -> i64 {
+        assert!((0.0..=1.0).contains(&p), "p must be on [0, 1]");
+        if p == 0.0 {
+            return self.min;
+        }
+
+        let n = self.count();
+        let offset = if n <= 1 << f64::MANTISSA_DIGITS {
+            // Match the rounded CDF at jumps without doubling an i64 upper bound.
+            super::internal::integral_bisection_search(|k| *k as f64 / n as f64, p, 0, n).unwrap()
+                - 1
+        } else {
+            // Adjacent counts can round to the same f64. Compute ceil(p * n) - 1
+            // exactly: the 53-bit significand times n fits in i128.
+            let (mantissa, exponent, _) = num_traits::Float::integer_decode(p);
+            (i128::from(mantissa) * n - 1)
+                .checked_shr((-exponent) as u32)
+                .unwrap_or(0)
+        };
+        (i128::from(self.min) + offset) as i64
     }
 }
 
@@ -200,7 +220,7 @@ impl Distribution<f64> for DiscreteUniform {
     /// (min + max) / 2
     /// ```
     fn mean(&self) -> Option<f64> {
-        Some((self.min + self.max) as f64 / 2.0)
+        Some(self.median())
     }
 
     /// Returns the variance of the discrete uniform distribution
@@ -211,8 +231,8 @@ impl Distribution<f64> for DiscreteUniform {
     /// ((max - min + 1)^2 - 1) / 12
     /// ```
     fn variance(&self) -> Option<f64> {
-        let diff = (self.max - self.min) as f64;
-        Some(((diff + 1.0) * (diff + 1.0) - 1.0) / 12.0)
+        let n = self.count() as f64;
+        Some((n * n - 1.0) / 12.0)
     }
 
     /// Returns the entropy of the discrete uniform distribution
@@ -223,8 +243,7 @@ impl Distribution<f64> for DiscreteUniform {
     /// ln(max - min + 1)
     /// ```
     fn entropy(&self) -> Option<f64> {
-        let diff = (self.max - self.min) as f64;
-        Some((diff + 1.0).ln())
+        Some((self.count() as f64).ln())
     }
 
     /// Returns the skewness of the discrete uniform distribution
@@ -248,7 +267,7 @@ impl Median<f64> for DiscreteUniform {
     /// (max + min) / 2
     /// ```
     fn median(&self) -> f64 {
-        (self.min + self.max) as f64 / 2.0
+        (i128::from(self.min) + i128::from(self.max)) as f64 / 2.0
     }
 }
 
@@ -266,7 +285,7 @@ impl Mode<Option<i64>> for DiscreteUniform {
     /// N/A // (max + min) / 2 for the middle element
     /// ```
     fn mode(&self) -> Option<i64> {
-        Some(((self.min + self.max) as f64 / 2.0).floor() as i64)
+        Some((i128::from(self.min) + i128::from(self.max)).div_euclid(2) as i64)
     }
 }
 
@@ -285,7 +304,7 @@ impl Discrete<i64, f64> for DiscreteUniform {
     /// ```
     fn pmf(&self, x: i64) -> f64 {
         if x >= self.min && x <= self.max {
-            1.0 / (self.max - self.min + 1) as f64
+            1.0 / self.count() as f64
         } else {
             0.0
         }
@@ -305,7 +324,7 @@ impl Discrete<i64, f64> for DiscreteUniform {
     /// ```
     fn ln_pmf(&self, x: i64) -> f64 {
         if x >= self.min && x <= self.max {
-            -((self.max - self.min + 1) as f64).ln()
+            -(self.count() as f64).ln()
         } else {
             f64::NEG_INFINITY
         }
@@ -445,11 +464,57 @@ mod tests {
     }
 
     #[test]
+    fn test_probabilities_near_integer_bounds() {
+        for min in [i64::MIN, i64::MAX - 3] {
+            let d = DiscreteUniform::new(min, min + 3).unwrap();
+            assert_eq!(d.cdf(min), 0.25);
+            assert_eq!(d.sf(min + 2), 0.25);
+            assert_eq!(d.inverse_cdf(0.5), min + 1);
+        }
+    }
+
+    #[test]
+    fn test_full_integer_range() {
+        let d = DiscreteUniform::new(i64::MIN, i64::MAX).unwrap();
+        let n = 2.0_f64.powi(64);
+        assert_eq!(d.pmf(0), 1.0 / n);
+        assert_eq!(d.ln_pmf(0), -n.ln());
+        assert_eq!(d.cdf(i64::MIN), 1.0 / n);
+        assert_eq!(d.sf(i64::MAX - 1), 1.0 / n);
+        assert_eq!(d.entropy(), Some(n.ln()));
+        assert_eq!(d.variance(), Some(n * n / 12.0));
+        assert_eq!(d.mean(), Some(-0.5));
+        assert_eq!(d.median(), -0.5);
+        assert_eq!(d.mode(), Some(-1));
+        assert_eq!(d.inverse_cdf(0.5), -1);
+    }
+
+    #[test]
+    fn test_inverse_cdf_wide_odd_range() {
+        let d = DiscreteUniform::new(-i64::MAX, i64::MAX).unwrap();
+        assert_eq!(d.inverse_cdf(0.5), 0);
+        assert_eq!(d.inverse_cdf(0.0), d.min());
+        assert_eq!(d.inverse_cdf(1.0), d.max());
+        assert_eq!(d.inverse_cdf(f64::MIN_POSITIVE), d.min());
+    }
+
+    #[test]
+    fn test_midpoint_near_integer_bounds() {
+        for min in [i64::MIN, i64::MAX - 3] {
+            let d = DiscreteUniform::new(min, min + 3).unwrap();
+            assert_eq!(d.mean(), Some(min as f64));
+            assert_eq!(d.median(), min as f64);
+            assert_eq!(d.mode(), Some(min + 1));
+        }
+    }
+
+    #[test]
     fn test_inverse_cdf() {
         let invcdf = |arg: f64| move |x: DiscreteUniform| x.inverse_cdf(arg);
         test_exact(0, 0, 0, invcdf(0.5));
         test_exact(0, 0, 0, invcdf(1.));
         test_exact(0, 5, 2, invcdf(0.5));
+        test_exact(0, 9, 0, invcdf(0.1));
         test_exact(3, 10, 3, invcdf(0.005));
         test_exact(3, 10, 10, invcdf(0.9995));
     }
