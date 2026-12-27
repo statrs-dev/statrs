@@ -322,6 +322,16 @@ mod test {
     }
 
     #[test]
+    fn test_median() {
+        let median = |x: Bernoulli| x.median();
+        test_exact(0.0, 0.0, median);
+        test_exact(0.3, 0.0, median);
+        test_exact(0.5, 0.5, median);
+        test_exact(0.9, 1.0, median);
+        test_exact(1.0, 1.0, median);
+    }
+
+    #[test]
     fn test_inverse_cdf() {
         let invcdf = |arg: f64| move |x: Bernoulli| x.inverse_cdf(arg);
         test_exact(0., 0, invcdf(0.));

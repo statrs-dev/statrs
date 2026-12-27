@@ -245,10 +245,27 @@ impl Median<f64> for Binomial {
     /// # Formula
     ///
     /// ```text
-    /// floor(n * p)
+    /// n / 2         if p = 1/2
+    /// floor(n * p)  if F(floor(n * p)) >= 1/2
+    /// ceil(n * p)   otherwise
     /// ```
+    ///
+    /// where `F` is the cdf. The median always lies between `floor(n * p)`
+    /// and `ceil(n * p)`, but `floor(n * p)` on its own can fall short, e.g.
+    /// for `n = 3` and `p = 0.3`, where `F(0) = 0.343`. For `p = 1/2` and an
+    /// odd `n` both neighbours of `n / 2` are medians, so their midpoint is
+    /// returned.
     fn median(&self) -> f64 {
-        (self.p * self.n as f64).floor()
+        let np = self.p * self.n as f64;
+        if self.p == 0.5 {
+            return np;
+        }
+        let lower = np.floor();
+        if self.cdf(lower as u64) >= 0.5 {
+            lower
+        } else {
+            lower + 1.0
+        }
     }
 }
 
@@ -377,8 +394,14 @@ mod tests {
     fn test_median() {
         let median = |x: Binomial| x.median();
         test_exact(0.0, 4, 0.0, median);
-        test_exact(0.3, 3, 0.0, median);
+        test_exact(0.3, 3, 1.0, median);
         test_exact(1.0, 2, 2.0, median);
+        test_exact(0.9, 1, 1.0, median);
+        test_exact(0.8, 2, 2.0, median);
+        test_exact(0.3, 10, 3.0, median);
+        test_exact(0.7, 10, 7.0, median);
+        test_exact(0.5, 4, 2.0, median);
+        test_exact(0.5, 5, 2.5, median);
     }
 
     #[test]
