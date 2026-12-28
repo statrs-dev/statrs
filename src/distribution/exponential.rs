@@ -117,7 +117,7 @@ impl ContinuousCDF<f64, f64> for Exp {
         if x < 0.0 {
             0.0
         } else {
-            1.0 - (-self.rate * x).exp()
+            -(-self.rate * x).exp_m1()
         }
     }
 
@@ -452,6 +452,9 @@ mod tests {
         test_exact(1.0, 1.0, cdf(f64::INFINITY));
         test_exact(10.0, 1.0, cdf(f64::INFINITY));
         test_exact(f64::INFINITY, 1.0, cdf(f64::INFINITY));
+        // 1 - exp(-z) loses every digit for small z; exp_m1 keeps them
+        test_absolute(1.0, 1e-16, 1e-31, cdf(1e-16));
+        test_absolute(1.0, 1e-17, 1e-32, cdf(1e-17));
     }
 
     #[test]
