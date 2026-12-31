@@ -261,11 +261,15 @@ impl Median<f64> for Binomial {
             return np;
         }
         let lower = np.floor();
-        if self.cdf(lower as u64) >= 0.5 {
-            lower
+        // F(0) = (1 - p)^n. With `ln_1p` it stays accurate when `1 - p`
+        // rounds to 1, e.g. n = 2^55 and p = 3 * 2^-57, where F(0) is about
+        // exp(-0.75) but the cdf sees `1 - p == 1.0` and returns 1.
+        let cdf_lower = if lower == 0.0 {
+            (self.n as f64 * (-self.p).ln_1p()).exp()
         } else {
-            lower + 1.0
-        }
+            self.cdf(lower as u64)
+        };
+        if cdf_lower >= 0.5 { lower } else { lower + 1.0 }
     }
 }
 
@@ -402,6 +406,8 @@ mod tests {
         test_exact(0.7, 10, 7.0, median);
         test_exact(0.5, 4, 2.0, median);
         test_exact(0.5, 5, 2.5, median);
+        test_exact(3.0 * 2f64.powi(-57), 1 << 55, 1.0, median);
+        test_exact(2f64.powi(-57), 1 << 55, 0.0, median);
     }
 
     #[test]
