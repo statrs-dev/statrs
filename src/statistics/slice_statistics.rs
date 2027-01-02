@@ -83,14 +83,38 @@ impl<D: AsMut<[f64]> + AsRef<[f64]>> Data<D> {
         }
 
         let slice = self.0.as_mut();
-        if slice.is_sorted_by(|a, b| a.total_cmp(b).is_le()) {
+        if is_sorted_total_le(slice) {
             return slice[rank];
         }
-        if slice.is_sorted_by(|a, b| a.total_cmp(b).is_ge()) {
+        if is_sorted_total_ge(slice) {
             return slice[slice.len() - 1 - rank];
         }
 
-        *slice.select_nth_unstable_by(rank, |a, b| a.total_cmp(b)).1
+        *slice.select_nth_unstable_by(rank, f64::total_cmp).1
+    }
+
+    // Selects the adjacent pair of order statistics `(rank lo, rank lo + 1)`
+    // with a single partition and a linear extrema scan of the smaller side.
+    fn select_adjacent_pair(&mut self, lo: usize) -> (f64, f64) {
+        if lo == 0 {
+            return (self.min(), self.select_inplace(1));
+        }
+        let slice = self.0.as_mut();
+        let n = slice.len();
+        if is_sorted_total_le(slice) {
+            return (slice[lo], slice[lo + 1]);
+        }
+        if is_sorted_total_ge(slice) {
+            return (slice[n - 1 - lo], slice[n - 2 - lo]);
+        }
+
+        if lo < n - 1 - lo {
+            let (left, hi_val, _) = slice.select_nth_unstable_by(lo + 1, f64::total_cmp);
+            (slice_max_total(left), *hi_val)
+        } else {
+            let (_, lo_val, right) = slice.select_nth_unstable_by(lo, f64::total_cmp);
+            (*lo_val, slice_min_total(right))
+        }
     }
 }
 
@@ -115,11 +139,16 @@ impl<D: AsMut<[f64]> + AsRef<[f64]>> OrderStatistics<f64> for Data<D> {
     }
 
     fn median(&mut self) -> f64 {
-        let k = self.len() / 2;
-        if !self.len().is_multiple_of(2) {
+        let n = self.len();
+        if n == 0 {
+            return f64::NAN;
+        }
+        let k = n / 2;
+        if !n.is_multiple_of(2) {
             self.select_inplace(k)
         } else {
-            (self.select_inplace(k.saturating_sub(1)) + self.select_inplace(k)) / 2.0
+            let (a, b) = self.select_adjacent_pair(k - 1);
+            (a + b) / 2.0
         }
     }
 
@@ -138,8 +167,7 @@ impl<D: AsMut<[f64]> + AsRef<[f64]>> OrderStatistics<f64> for Data<D> {
             return self.max();
         }
 
-        let a = self.select_inplace((hf as usize).saturating_sub(1));
-        let b = self.select_inplace(hf as usize);
+        let (a, b) = self.select_adjacent_pair((hf as usize).saturating_sub(1));
         a + (h - hf as f64) * (b - a)
     }
 
@@ -156,7 +184,48 @@ impl<D: AsMut<[f64]> + AsRef<[f64]>> OrderStatistics<f64> for Data<D> {
     }
 
     fn interquartile_range(&mut self) -> f64 {
-        self.upper_quartile() - self.lower_quartile()
+        let n = self.len();
+        if n == 0 {
+            return f64::NAN;
+        }
+        let h_hi = (n as f64 + 1.0 / 3.0) * 0.75 + 1.0 / 3.0;
+        let hf_hi = h_hi as i64;
+        let h_lo = (n as f64 + 1.0 / 3.0) * 0.25 + 1.0 / 3.0;
+        let hf_lo = h_lo as i64;
+
+        if hf_lo <= 0 || hf_hi >= n as i64 || (hf_lo as usize) >= (hf_hi as usize) - 1 {
+            return self.upper_quartile() - self.lower_quartile();
+        }
+
+        let lo_idx = (hf_lo as usize) - 1;
+        let hi_idx = (hf_hi as usize) - 1;
+        let slice = self.0.as_mut();
+
+        if is_sorted_total_le(slice) {
+            let q3 = slice[hi_idx] + (h_hi - hf_hi as f64) * (slice[hi_idx + 1] - slice[hi_idx]);
+            let q1 = slice[lo_idx] + (h_lo - hf_lo as f64) * (slice[lo_idx + 1] - slice[lo_idx]);
+            return q3 - q1;
+        }
+        if is_sorted_total_ge(slice) {
+            let a3 = slice[n - 1 - hi_idx];
+            let b3 = slice[n - 2 - hi_idx];
+            let q3 = a3 + (h_hi - hf_hi as f64) * (b3 - a3);
+            let a1 = slice[n - 1 - lo_idx];
+            let b1 = slice[n - 2 - lo_idx];
+            let q1 = a1 + (h_lo - hf_lo as f64) * (b1 - a1);
+            return q3 - q1;
+        }
+
+        let (left, hi_lo_val, right) = slice.select_nth_unstable_by(hi_idx, f64::total_cmp);
+        let a3 = *hi_lo_val;
+        let b3 = slice_min_total(right);
+        let q3 = a3 + (h_hi - hf_hi as f64) * (b3 - a3);
+
+        let (sub_left, lo_hi_val, _) = left.select_nth_unstable_by(lo_idx + 1, f64::total_cmp);
+        let b1 = *lo_hi_val;
+        let a1 = slice_max_total(sub_left);
+        let q1 = a1 + (h_lo - hf_lo as f64) * (b1 - a1);
+        q3 - q1
     }
 
     fn ranks(&mut self, tie_breaker: RankTieBreaker) -> Vec<f64> {
@@ -351,6 +420,104 @@ impl<D: AsMut<[f64]> + AsRef<[f64]> + Clone> Median<f64> for Data<D> {
         let mut v = self.clone();
         OrderStatistics::median(&mut v)
     }
+}
+
+/// Maps an `f64` to an `i64` whose signed order matches `f64::total_cmp`.
+/// This is an involution: applying it twice recovers the original bit pattern.
+#[inline]
+fn total_order_key(x: f64) -> i64 {
+    let bits = x.to_bits() as i64;
+    bits ^ (((bits >> 63) as u64) >> 1) as i64
+}
+
+#[inline]
+fn from_total_order_key(key: i64) -> f64 {
+    let bits = key ^ (((key >> 63) as u64) >> 1) as i64;
+    f64::from_bits(bits as u64)
+}
+
+#[inline]
+fn slice_min_total(slice: &[f64]) -> f64 {
+    let mut best = total_order_key(slice[0]);
+    for &x in &slice[1..] {
+        best = best.min(total_order_key(x));
+    }
+    from_total_order_key(best)
+}
+
+#[inline]
+fn slice_max_total(slice: &[f64]) -> f64 {
+    let mut best = total_order_key(slice[0]);
+    for &x in &slice[1..] {
+        best = best.max(total_order_key(x));
+    }
+    from_total_order_key(best)
+}
+
+fn is_sorted_total_le(slice: &[f64]) -> bool {
+    let n = slice.len();
+    if n < 2 {
+        return true;
+    }
+    let first = total_order_key(slice[0]);
+    let mid = total_order_key(slice[n / 2]);
+    let last = total_order_key(slice[n - 1]);
+    if first > mid || mid > last {
+        return false;
+    }
+    let mut prev = first;
+    let (chunks, rem) = slice[1..].as_chunks::<4>();
+    for &[a, b, c, d] in chunks {
+        let ka = total_order_key(a);
+        let kb = total_order_key(b);
+        let kc = total_order_key(c);
+        let kd = total_order_key(d);
+        if (prev > ka) | (ka > kb) | (kb > kc) | (kc > kd) {
+            return false;
+        }
+        prev = kd;
+    }
+    for &x in rem {
+        let cur = total_order_key(x);
+        if prev > cur {
+            return false;
+        }
+        prev = cur;
+    }
+    true
+}
+
+fn is_sorted_total_ge(slice: &[f64]) -> bool {
+    let n = slice.len();
+    if n < 2 {
+        return true;
+    }
+    let first = total_order_key(slice[0]);
+    let mid = total_order_key(slice[n / 2]);
+    let last = total_order_key(slice[n - 1]);
+    if first < mid || mid < last {
+        return false;
+    }
+    let mut prev = first;
+    let (chunks, rem) = slice[1..].as_chunks::<4>();
+    for &[a, b, c, d] in chunks {
+        let ka = total_order_key(a);
+        let kb = total_order_key(b);
+        let kc = total_order_key(c);
+        let kd = total_order_key(d);
+        if (prev < ka) | (ka < kb) | (kb < kc) | (kc < kd) {
+            return false;
+        }
+        prev = kd;
+    }
+    for &x in rem {
+        let cur = total_order_key(x);
+        if prev < cur {
+            return false;
+        }
+        prev = cur;
+    }
+    true
 }
 
 fn handle_rank_ties(
@@ -684,5 +851,173 @@ mod tests {
         let arr = [0.0, 1.0, 2.0, 3.0];
         let mut arr = Data::new(arr);
         arr.order_statistic(2);
+    }
+
+    #[test]
+    fn test_total_order_key_and_extrema() {
+        let ordered = [
+            f64::from_bits(0xfff8_0000_0000_0099),
+            f64::NEG_INFINITY,
+            -1e100,
+            -1.0,
+            f64::from_bits(0x8000_0000_0000_0001),
+            -0.0,
+            0.0,
+            f64::from_bits(0x0000_0000_0000_0001),
+            1.0,
+            1e100,
+            f64::INFINITY,
+            f64::from_bits(0x7ff8_0000_0000_0042),
+        ];
+        for &x in &ordered {
+            assert_eq!(
+                from_total_order_key(total_order_key(x)).to_bits(),
+                x.to_bits()
+            );
+        }
+        for w in ordered.windows(2) {
+            assert!(total_order_key(w[0]) < total_order_key(w[1]));
+            assert_eq!(
+                total_order_key(w[0]).cmp(&total_order_key(w[1])),
+                w[0].total_cmp(&w[1])
+            );
+        }
+        assert!(is_sorted_total_le(&ordered));
+        assert!(!is_sorted_total_ge(&ordered));
+
+        let mut rev = ordered;
+        rev.reverse();
+        assert!(is_sorted_total_ge(&rev));
+        assert!(!is_sorted_total_le(&rev));
+
+        for len in 1..=ordered.len() {
+            let sub = &ordered[..len];
+            let exp_min = sub.iter().copied().min_by(f64::total_cmp).unwrap();
+            let exp_max = sub.iter().copied().max_by(f64::total_cmp).unwrap();
+            assert_eq!(slice_min_total(sub).to_bits(), exp_min.to_bits());
+            assert_eq!(slice_max_total(sub).to_bits(), exp_max.to_bits());
+
+            let rsub = &rev[..len];
+            let rexp_min = rsub.iter().copied().min_by(f64::total_cmp).unwrap();
+            let rexp_max = rsub.iter().copied().max_by(f64::total_cmp).unwrap();
+            assert_eq!(slice_min_total(rsub).to_bits(), rexp_min.to_bits());
+            assert_eq!(slice_max_total(rsub).to_bits(), rexp_max.to_bits());
+        }
+    }
+
+    #[test]
+    fn test_is_sorted_total_chunk_and_tail_inversions() {
+        // Test empty and single-element slices
+        assert!(is_sorted_total_le(&[]));
+        assert!(is_sorted_total_ge(&[]));
+        assert!(is_sorted_total_le(&[1.0]));
+        assert!(is_sorted_total_ge(&[1.0]));
+
+        // Signed zeros distinguish total_cmp from <=
+        assert!(is_sorted_total_le(&[-0.0, 0.0]));
+        assert!(!is_sorted_total_le(&[0.0, -0.0]));
+        assert!(is_sorted_total_ge(&[0.0, -0.0]));
+        assert!(!is_sorted_total_ge(&[-0.0, 0.0]));
+
+        // Length 11 exercises 2 full 4-element chunks (indices 1..9) plus 2 tail elements (9, 10),
+        // and inverting each adjacent pair while keeping first <= mid <= last tests every lane.
+        let base_asc: [f64; 11] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+        assert!(is_sorted_total_le(&base_asc));
+        for pos in 0..base_asc.len() - 1 {
+            let mut v = base_asc;
+            v.swap(pos, pos + 1);
+            assert!(
+                !is_sorted_total_le(&v),
+                "missed ascending inversion at pos={pos}: {v:?}"
+            );
+        }
+
+        let mut base_desc = base_asc;
+        base_desc.reverse();
+        assert!(is_sorted_total_ge(&base_desc));
+        for pos in 0..base_desc.len() - 1 {
+            let mut v = base_desc;
+            v.swap(pos, pos + 1);
+            assert!(
+                !is_sorted_total_ge(&v),
+                "missed descending inversion at pos={pos}: {v:?}"
+            );
+        }
+
+        // Organ-pipe fails the O(1) first/mid/last guard
+        let organ = [0.0, 1.0, 2.0, 3.0, 4.0, 3.0, 2.0, 1.0];
+        assert!(!is_sorted_total_le(&organ));
+        assert!(!is_sorted_total_ge(&organ));
+    }
+
+    #[test]
+    fn test_adjacent_selection_and_iqr_match_sorted_reference() {
+        let ref_quantile = |sorted: &[f64], tau: f64| -> f64 {
+            let n = sorted.len();
+            let h = (n as f64 + 1.0 / 3.0) * tau + 1.0 / 3.0;
+            let hf = h as i64;
+            if hf <= 0 || tau == 0.0 {
+                sorted[0]
+            } else if hf >= n as i64 || tau == 1.0 {
+                sorted[n - 1]
+            } else {
+                let a = sorted[(hf as usize) - 1];
+                let b = sorted[hf as usize];
+                a + (h - hf as f64) * (b - a)
+            }
+        };
+
+        // Cover sizes straddling the IQR small-n fallback (n <= 6) and fast path (n >= 7)
+        for n in [1usize, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16, 17, 64] {
+            let asc: Vec<f64> = (0..n).map(|i| (i as f64) * 1.25 - 3.5).collect();
+            let desc: Vec<f64> = asc.iter().copied().rev().collect();
+            let mixed: Vec<f64> = (0..n)
+                .map(|i| ((i * 37 + 13) % n) as f64 * 1.25 - 3.5)
+                .collect();
+            let organ: Vec<f64> = (0..n)
+                .map(|i| if i < n / 2 { i } else { n - i } as f64)
+                .collect();
+
+            for variant in [asc, desc, mixed, organ] {
+                let mut sorted = variant.clone();
+                sorted.sort_by(f64::total_cmp);
+
+                let exp_iqr = ref_quantile(&sorted, 0.75) - ref_quantile(&sorted, 0.25);
+                let mut d = Data::new(variant.clone());
+                assert_eq!(
+                    d.interquartile_range().to_bits(),
+                    exp_iqr.to_bits(),
+                    "IQR mismatch at n={n}"
+                );
+
+                // Test quantiles exercising lo == 0, left-side scan, and right-side scan
+                for &tau in &[0.01, 0.2, 0.25, 0.5, 0.75, 0.8, 0.95] {
+                    let exp_q = ref_quantile(&sorted, tau);
+                    let mut d = Data::new(variant.clone());
+                    assert_eq!(
+                        d.quantile(tau).to_bits(),
+                        exp_q.to_bits(),
+                        "quantile({tau}) mismatch at n={n}"
+                    );
+                }
+            }
+        }
+
+        // Empty and NaN edge cases for median, quantile (lo == 0), and IQR
+        assert!(Data::new([] as [f64; 0]).median().is_nan());
+        assert!(Data::new([] as [f64; 0]).interquartile_range().is_nan());
+        assert!(Data::new([f64::NAN, 1.0]).median().is_nan());
+        assert!(Data::new([1.0, f64::NAN]).median().is_nan());
+        assert!(Data::new([1.0, 2.0, f64::NAN, 3.0]).quantile(0.25).is_nan());
+        assert!(
+            Data::new([1.0, 2.0, 3.0, f64::NAN, 4.0])
+                .interquartile_range()
+                .is_nan()
+        );
+        assert_eq!(Data::new([-0.0, 0.0]).median().to_bits(), (0.0_f64).to_bits());
+        assert_eq!(
+            Data::new([-0.0, -0.0, -0.0, -0.0]).median().to_bits(),
+            (-0.0_f64).to_bits()
+        );
     }
 }
