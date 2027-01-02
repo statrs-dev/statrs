@@ -120,6 +120,14 @@ impl ::rand::distr::Distribution<f64> for Levy {
     }
 }
 
+impl Levy {
+    // Taking the square roots before forming the ratio avoids underflow
+    // when the scale is subnormal or the squared argument is too small.
+    fn cdf_argument(&self, x: f64) -> f64 {
+        f64_consts::FRAC_1_SQRT_2 * (self.c.sqrt() / (x - self.mu).sqrt())
+    }
+}
+
 impl ContinuousCDF<f64, f64> for Levy {
     /// Calculates the cumulative distribution function for the Levy distribution at `x`
     ///
@@ -138,7 +146,7 @@ impl ContinuousCDF<f64, f64> for Levy {
         } else if x > 0.0 && x.is_infinite() {
             1.0
         } else {
-            erfc(((0.5 * self.c) / (x - self.mu)).sqrt())
+            erfc(self.cdf_argument(x))
         }
     }
 
@@ -159,7 +167,7 @@ impl ContinuousCDF<f64, f64> for Levy {
         } else if x > 0.0 && x.is_infinite() {
             0.0
         } else {
-            erf(((0.5 * self.c) / (x - self.mu)).sqrt())
+            erf(self.cdf_argument(x))
         }
     }
 
